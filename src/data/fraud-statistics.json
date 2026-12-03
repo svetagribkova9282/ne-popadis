@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "title": "Обзор отчетности об инцидентах информационной безопасности при переводе денежных средств — Банк России",
+    "url": "https://www.cbr.ru/statistics/ib/review_1q_2026/",
+    "period": "I квартал 2026 года",
+    "publishedAt": "2026-05-14",
+    "fetchedAt": "2026-11-15T10:05:52.437Z"
+  },
+  "indicators": {
+    "unauthorizedOperations": {
+      "label": "Количество операций без добровольного согласия клиентов",
+      "value": 495761,
+      "unit": "операций"
+    },
+    "unauthorizedOperationsVolume": {
+      "label": "Объем операций без добровольного согласия клиентов",
+      "value": 7397909.76,
+      "unit": "тыс. руб."
+    }
+  }
+}

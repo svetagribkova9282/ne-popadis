@@ -1,0 +1,41 @@
+node_modules/
+dist/
+.npm-cache/
+
+# macOS local metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100/
+.Trashes/
+.fseventsd/
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local caches, logs, and temporary files
+.cache/
+.cache-*/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+*.tmp
+*.temp
+
+# Browser and test artifacts
+playwright-report/
+test-results/
+blob-report/
+
+# User-specific local data
+*.local
