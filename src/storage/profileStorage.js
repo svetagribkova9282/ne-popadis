@@ -9,6 +9,58 @@ export function profileStateKey(profileId) {
   return `nepopadis.v2.user.${profileId}.state`
 }
 
+const isString = (value) => typeof value === 'string'
+const isStringArray = (value) => Array.isArray(value) && value.every(isString)
+const isDateString = (value) => isString(value) && Number.isFinite(Date.parse(value))
+
+function validResult(value) {
+  return value === null || (value && typeof value === 'object'
+    && typeof value.actionCorrect === 'boolean'
+    && typeof value.actionError === 'boolean'
+    && value.actionError === !value.actionCorrect
+    && value.points === (value.actionCorrect ? 20 : 0)
+    && isStringArray(value.found) && isStringArray(value.missed) && isStringArray(value.incorrect))
+}
+
+function validItem(item) {
+  return item && typeof item === 'object' && isString(item.scenarioId)
+    && (item.answerId === null || isString(item.answerId))
+    && isStringArray(item.selectedSegmentIds)
+    && (item.revealedStageIndex === undefined || (Number.isInteger(item.revealedStageIndex) && item.revealedStageIndex >= 0))
+    && typeof item.checked === 'boolean' && validResult(item.result)
+    && (item.checked ? item.result !== null : item.result === null)
+}
+
+function validSession(session, training = false) {
+  return session === null || (session && typeof session === 'object'
+    && isString(session.id) && isDateString(session.startedAt)
+    && Array.isArray(session.items) && session.items.length > 0 && session.items.every(validItem)
+    && Number.isInteger(session.index) && session.index >= 0 && session.index < session.items.length
+    && (training || (Number.isFinite(session.score) && session.score >= 0 && session.score <= 100)))
+}
+
+function validRound(round) {
+  return round && validSession(round) && isDateString(round.completedAt)
+    && Number.isFinite(round.score) && round.score >= 0 && round.score <= 100
+    && round.score === round.items.reduce((sum, item) => sum + (item.result?.points ?? 0), 0)
+    && round.items.every((item) => item.checked && item.result !== null)
+}
+
+function isValidProfileState(state, profile) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false
+  if (!state.profile || state.profile.id !== profile.id || state.profile.name !== profile.name) return false
+  if (!validSession(state.activeSession) || !Array.isArray(state.completedRounds) || !state.completedRounds.every(validRound)) return false
+  if (state.lastRound !== null && !validRound(state.lastRound)) return false
+  const training = state.mistakeTraining
+  if (!training || typeof training !== 'object' || !validSession(training.activeSession, true)) return false
+  if (training.lastActionByScenario !== null && (!training.lastActionByScenario || typeof training.lastActionByScenario !== 'object' || Array.isArray(training.lastActionByScenario)
+    || !Object.values(training.lastActionByScenario).every((item) => item && typeof item.actionCorrect === 'boolean'))) return false
+  const summary = training.lastSessionSummary
+  if (summary !== null && (!summary || typeof summary !== 'object' || !isDateString(summary.completedAt)
+    || !isStringArray(summary.correctedScenarioIds) || !isStringArray(summary.remainingScenarioIds))) return false
+  return true
+}
+
 export function readProfiles() {
   try {
     const value = JSON.parse(localStorage.getItem(PROFILE_LIST_KEY) || '[]')
@@ -23,11 +75,13 @@ export function hasLegacyState() {
 }
 
 export function readProfileState(profile) {
+  const stored = localStorage.getItem(profileStateKey(profile.id))
+  if (stored === null) return createInitialState(profile)
   try {
-    const stored = localStorage.getItem(profileStateKey(profile.id))
-    return stored
-      ? normalizeMistakeTrainingState({ ...createInitialState(profile), ...JSON.parse(stored) })
-      : createInitialState(profile)
+    const parsed = JSON.parse(stored)
+    const state = normalizeMistakeTrainingState({ ...createInitialState(profile), ...parsed, profile: parsed.profile ?? { id: profile.id, name: profile.name } })
+    if (!isValidProfileState(state, profile)) throw new Error('invalid profile state')
+    return state
   } catch {
     throw new Error('Не удалось прочитать сохраненные данные профиля. Данные не изменены.')
   }

@@ -1,4 +1,6 @@
 const PBKDF2_ITERATIONS = 210_000
+export const MIN_PASSWORD_ITERATIONS = 100_000
+export const MAX_PASSWORD_ITERATIONS = 1_000_000
 const KEY_LENGTH = 256
 
 function toBase64(bytes) {
@@ -28,8 +30,12 @@ export async function createPasswordRecord(password) {
 }
 
 export async function verifyPassword(password, record) {
-  if (!record?.passwordSalt || !record?.passwordHash || !record?.passwordIterations) return false
-  const actual = await deriveHash(password, fromBase64(record.passwordSalt), record.passwordIterations)
+  const iterations = record?.passwordIterations
+  if (!record?.passwordSalt || !record?.passwordHash || !Number.isSafeInteger(iterations)
+    || iterations < MIN_PASSWORD_ITERATIONS || iterations > MAX_PASSWORD_ITERATIONS) return false
+  let salt
+  try { salt = fromBase64(record.passwordSalt) } catch { return false }
+  const actual = await deriveHash(password, salt, iterations)
   const expectedBytes = fromBase64(record.passwordHash)
   const actualBytes = fromBase64(actual)
   if (expectedBytes.length !== actualBytes.length) return false

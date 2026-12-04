@@ -56,6 +56,7 @@ function App() {
   const stateRef = useRef(state)
   const profileRef = useRef(currentProfile)
   const [storageError, setStorageError] = useState(bootState.error)
+  const [corruptProfileName] = useState(bootState.error ? bootState.profile?.name : '')
   const [primaryView, setPrimaryView] = useState('home')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
@@ -283,7 +284,7 @@ function App() {
   }
 
   if (storageError) {
-    return <main className="shell"><Alert variant="destructive" className="storage-error">Не удалось сохранить игру в браузере. Проверьте, что localStorage доступен, и повторите действие.</Alert></main>
+    return <main className="shell"><Alert variant="destructive" className="storage-error">Не удалось загрузить данные профиля «{corruptProfileName || 'Текущий профиль'}». Исходная запись сохранена без изменений. Можно выйти и создать другой профиль.</Alert><Button type="button" className="button button-primary" onClick={handleLogout}>Выбрать другой профиль</Button></main>
   }
 
   if (!currentProfile) {
