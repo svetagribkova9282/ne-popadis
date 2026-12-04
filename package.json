@@ -7,7 +7,8 @@
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "update:stats": "node scripts/update-stats.mjs"
+    "update:stats": "node scripts/update-stats.mjs",
+    "test": "vitest run"
   },
   "keywords": [],
   "author": "",
@@ -25,6 +26,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "shadcn": "^4.23.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.3.7"
+    "vite": "^8.3.7",
+    "vitest": "^5.1.2"
   }
 }
