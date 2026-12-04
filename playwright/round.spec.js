@@ -35,7 +35,7 @@ test('new profile can complete a saved five-situation round', async ({ page }) =
       await page.locator(`[data-segment-id="${flaggedSegments[0].id}"]`).click()
       await expect(page.locator(`[data-segment-id="${flaggedSegments[0].id}"]`)).toHaveAttribute('aria-pressed', 'true')
     }
-    await page.getByRole('button', { name: 'Проверить' }).click()
+    await page.getByRole('button', { name: 'Проверить', exact: true }).click()
     await expect(page.getByRole('region', { name: 'Результат выбранного действия' })).toBeVisible()
 
     if (situation === 0) {

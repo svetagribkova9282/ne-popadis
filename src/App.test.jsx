@@ -68,6 +68,19 @@ async function chooseActionAndFlags(user, scenario) {
 }
 
 describe('игровой интерфейс и восстановление раунда', () => {
+  it('открывает создание теста для друга и возвращает на главную без изменения прогресса', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const before = localStorage.getItem(profileStateKey(profile.id))
+
+    await user.click(screen.getByRole('button', { name: /создать тест для друга/i }))
+    expect(screen.getByRole('heading', { name: 'Составьте тест для друга' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: /назад/i }))
+
+    expect(screen.getByRole('heading', { name: 'Не дай себя обмануть' })).toBeTruthy()
+    expect(localStorage.getItem(profileStateKey(profile.id))).toBe(before)
+  })
+
   it('фиксирует проверку и не позволяет повторно изменить ответ или начислить очки', async () => {
     const user = userEvent.setup()
     const { scenario } = await startScenario(user)

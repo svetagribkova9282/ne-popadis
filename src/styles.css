@@ -676,6 +676,29 @@ a { color: var(--green); }
 .library-shell .library-warning-list p { color: #625b66; font-size: 13px; }
 .library-shell .library-source a { color: var(--app-plum); font-size: 14px; }
 
+.friend-challenge-shell .library-intro { margin-bottom: 20px; }
+.friend-challenge-shell .library-count { margin-top: 12px; }
+.friend-challenge-list .friend-challenge-row { text-align: left; }
+.friend-challenge-list .friend-challenge-row.is-selected { border-color: var(--app-plum); background: var(--app-lilac); box-shadow: inset 3px 0 0 var(--app-plum); }
+.friend-challenge-selection { flex: 0 0 auto; color: var(--app-plum); font-size: 12px; font-weight: 650; }
+.friend-challenge-row:disabled .friend-challenge-selection { color: var(--app-muted); }
+.friend-challenge-actions { position: sticky; bottom: 0; z-index: 1; margin: 16px -12px 0; padding: 12px; border-top: 1px solid var(--app-line); background: rgb(245 241 232 / 96%); }
+.friend-challenge-actions > button { width: 100%; min-height: 48px; border-radius: 14px; background: var(--app-plum); color: #fffefa; }
+.friend-challenge-actions > button:disabled { opacity: .48; }
+.friend-challenge-result { display: grid; gap: 10px; margin-top: 16px; padding: 18px; border: 1px solid var(--app-line); border-radius: 18px; background: var(--app-surface); }
+.friend-challenge-result h2 { margin: 0; color: var(--app-ink); font-family: var(--app-serif); font-size: 22px; font-weight: 500; }
+.friend-challenge-url-label { color: var(--app-muted); font-size: 13px; }
+.friend-challenge-url { width: 100%; min-width: 0; min-height: 44px; padding: 9px 11px; border: 1px solid var(--app-line); border-radius: 10px; background: #fff; color: var(--app-ink); font-size: 13px; }
+.friend-challenge-url:focus-visible { outline: 3px solid var(--app-focus); outline-offset: 2px; }
+.friend-challenge-result > button { min-height: 44px; border-radius: 12px; color: var(--app-plum); }
+.friend-challenge-copy-status { margin: 0; color: var(--app-success); font-size: 13px; }
+.friend-challenge-copy-status.is-error { color: var(--app-danger); }
+.friend-challenge-error { margin-top: 12px; }
+.friend-invite-shell .auth-card > .button-secondary { margin-top: 10px; }
+.friend-challenge-restart { margin: 0 0 7px -8px; color: var(--app-plum); }
+.friend-storage-warning { width: min(100% - 32px, 760px); margin: 14px auto; }
+.friend-summary-shell > .button-secondary { margin-top: 10px; border-color: var(--app-line); background: transparent; color: var(--app-plum); }
+
 .auth-shell { width: min(100% - 40px, 560px); color: var(--app-ink); }
 .auth-shell .auth-card { padding: clamp(23px, 5vw, 36px); border: 1px solid #e2d9e3; border-radius: 26px; background: var(--app-surface); box-shadow: var(--app-shadow-soft); }
 .auth-shell .auth-card > .eyebrow { color: var(--app-plum); }

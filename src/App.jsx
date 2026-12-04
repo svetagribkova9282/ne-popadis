@@ -14,12 +14,14 @@ import fraudMark from './assets/fraud-mark.svg'
 import { CallIncomingView } from './components/inbox/CallIncomingView.jsx'
 import { CommunicationView } from './components/inbox/CommunicationView.jsx'
 import { LibraryScreen } from './components/library/LibraryScreen.jsx'
+import { FriendChallengeBuilder } from './components/friend/FriendChallengeBuilder.jsx'
 import { getScenarioFormat } from './data/scenario-schema.js'
 import { getLearnedScenarioIds } from './library/library.js'
 import { createMistakeSession, getMistakeQueueIds, normalizeMistakeTrainingState, recordActionOutcome } from './practice/mistakeTraining.js'
 import { getProgressData } from './progress/progress.js'
 import { ProgressScreen } from './components/progress/ProgressScreen.jsx'
 import { ScenarioSources } from './components/common/ScenarioSources.jsx'
+import { createFriendSession, readFriendChallenge, readFriendSessionState, saveFriendSession } from './game/friendChallenge.js'
 
 function handleSegmentKeyDown(event, segmentId, onToggle) {
   if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
@@ -42,6 +44,21 @@ function situationCountLabel(count) {
 }
 
 function App() {
+  const [friendRoute, setFriendRoute] = useState(() => readFriendChallenge(window.location.search, scenarios))
+
+  function exitFriendRoute() {
+    const url = new URL(window.location.href)
+    url.searchParams.delete('friend')
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+    setFriendRoute(readFriendChallenge(url.search, scenarios))
+  }
+
+  if (friendRoute.kind === 'valid') return <FriendChallengeApp ids={friendRoute.ids} onExit={exitFriendRoute} />
+  if (friendRoute.kind === 'invalid') return <InvalidFriendChallenge onExit={exitFriendRoute} />
+  return <AuthenticatedApp />
+}
+
+function AuthenticatedApp() {
   const [profiles, setProfiles] = useState(readProfiles)
   const [bootState] = useState(() => {
     const profile = getActiveProfile(profiles)
@@ -343,6 +360,10 @@ function App() {
     />
   }
 
+  if (primaryView === 'friend-create') {
+    return <FriendChallengeBuilder scenarios={scenarios} onBack={() => setPrimaryView('home')} />
+  }
+
   if (state.lastRound) {
     return <SummaryScreen round={state.lastRound} stats={stats} onAgain={startRound} onHome={goHome} />
   }
@@ -357,7 +378,161 @@ function App() {
     />
   }
 
-  return <HomeScreen state={state} stats={stats} unavailableCategories={unavailableCategories} profile={currentProfile} learnedScenarioIds={learnedScenarioIds} scenarioCount={scenarios.length} mistakeCount={mistakeQueue.length} trainingActive={Boolean(state.mistakeTraining?.activeSession)} onLogout={handleLogout} onStart={startRound} onOpenLibrary={() => setPrimaryView('library')} onOpenMistakes={openMistakeTraining} onOpenProgress={() => setPrimaryView('progress')} />
+  return <HomeScreen state={state} stats={stats} unavailableCategories={unavailableCategories} profile={currentProfile} learnedScenarioIds={learnedScenarioIds} scenarioCount={scenarios.length} mistakeCount={mistakeQueue.length} trainingActive={Boolean(state.mistakeTraining?.activeSession)} onLogout={handleLogout} onStart={startRound} onOpenFriend={() => setPrimaryView('friend-create')} onOpenLibrary={() => setPrimaryView('library')} onOpenMistakes={openMistakeTraining} onOpenProgress={() => setPrimaryView('progress')} />
+}
+
+function InvalidFriendChallenge({ onExit }) {
+  return <main className="shell auth-shell friend-invite-shell">
+    <Header eyebrow="ТЕСТ ДЛЯ ДРУГА" />
+    <Card className="auth-card">
+      <p className="eyebrow">ССЫЛКА НЕ РАБОТАЕТ</p>
+      <h2>Не удалось открыть тест</h2>
+      <p className="auth-intro">В ссылке должны быть пять разных ситуаций из нашего банка. Попросите отправителя создать новую ссылку.</p>
+      <Button type="button" className="button button-primary full-button" onClick={onExit}>На главную</Button>
+    </Card>
+  </main>
+}
+
+function FriendChallengeApp({ ids, onExit }) {
+  const [saved] = useState(() => readFriendSessionState(ids, scenarios))
+  const initialSession = saved.kind === 'valid' ? saved.session : null
+  const [session, setSession] = useState(initialSession)
+  const sessionRef = useRef(initialSession)
+  const [corrupt, setCorrupt] = useState(saved.kind === 'corrupt')
+  const [storageWarning, setStorageWarning] = useState('')
+  const scenarioById = new Map(scenarios.map((item) => [item.id, item]))
+  const entry = session && session.index < 5 ? session.items[session.index] : null
+  const scenario = entry ? scenarioById.get(entry.scenarioId) : null
+
+  function commit(updater) {
+    const current = sessionRef.current
+    const next = updater(current)
+    if (!next || next === current) return
+    try {
+      saveFriendSession(ids, next)
+      setStorageWarning('')
+    } catch {
+      setStorageWarning('Не удалось сохранить гостевой тест в этом браузере. Продолжайте без обновления страницы.')
+    }
+    sessionRef.current = next
+    setSession(next)
+    setCorrupt(false)
+  }
+
+  function startOver() {
+    const fresh = createFriendSession(ids, scenarios)
+    if (!fresh) return
+    try {
+      saveFriendSession(ids, fresh)
+      setStorageWarning('')
+    } catch {
+      setStorageWarning('Не удалось сохранить гостевой тест в этом браузере. Продолжайте без обновления страницы.')
+    }
+    sessionRef.current = fresh
+    setSession(fresh)
+    setCorrupt(false)
+  }
+
+  function lockGuestAnswer(answerId) {
+    commit((current) => {
+      const currentEntry = current?.items[current.index]
+      const currentScenario = scenarioById.get(currentEntry?.scenarioId)
+      if (!currentEntry || currentEntry.answerId || currentEntry.checked || !communicationRevealed(currentScenario, currentEntry)) return current
+      return updateEntry(current, current.index, (item) => ({ ...item, answerId }))
+    })
+  }
+
+  function continueGuestCall() {
+    commit((current) => {
+      const currentEntry = current?.items[current.index]
+      const currentScenario = scenarioById.get(currentEntry?.scenarioId)
+      if (!currentEntry || currentEntry.answerId || currentEntry.checked || !currentScenario?.presentation?.stages) return current
+      const lastIndex = currentScenario.presentation.stages.length - 1
+      const revealedStageIndex = currentEntry.revealedStageIndex ?? lastIndex
+      if (revealedStageIndex >= lastIndex) return current
+      return updateEntry(current, current.index, (item) => ({ ...item, revealedStageIndex: revealedStageIndex + 1 }))
+    })
+  }
+
+  function toggleGuestSegment(segmentId) {
+    commit((current) => {
+      const currentEntry = current?.items[current.index]
+      if (!currentEntry?.answerId || currentEntry.checked) return current
+      return updateEntry(current, current.index, (item) => {
+        const selected = new Set(item.selectedSegmentIds)
+        if (selected.has(segmentId)) selected.delete(segmentId)
+        else selected.add(segmentId)
+        return { ...item, selectedSegmentIds: [...selected] }
+      })
+    })
+  }
+
+  function checkGuestScenario() {
+    commit((current) => {
+      const currentEntry = current?.items[current.index]
+      if (!currentEntry?.answerId || currentEntry.checked) return current
+      const result = calculateResult(scenarioById.get(currentEntry.scenarioId), currentEntry)
+      const next = updateEntry(current, current.index, (item) => ({ ...item, checked: true, result }))
+      return { ...next, score: next.items.reduce((total, item) => total + (item.result?.points ?? 0), 0) }
+    })
+  }
+
+  function advanceGuestScenario() {
+    commit((current) => {
+      const currentEntry = current?.items[current.index]
+      if (!currentEntry?.checked) return current
+      if (current.index < 4) return { ...current, index: current.index + 1 }
+      const completed = {
+        ...current,
+        index: 5,
+        completedAt: new Date().toISOString(),
+        score: current.items.reduce((total, item) => total + (item.result?.points ?? 0), 0),
+      }
+      return completed
+    })
+  }
+
+  if (corrupt) return <main className="shell auth-shell friend-invite-shell">
+    <Header eyebrow="ТЕСТ ДЛЯ ДРУГА" />
+    <Card className="auth-card">
+      <p className="eyebrow">СОХРАНЕНИЕ НЕ ПРОЧИТАНО</p>
+      <h2>Не удалось восстановить тест</h2>
+      <p className="auth-intro">Гостевое сохранение повреждено. Данные обычных профилей не затронуты. Можно начать этот тест заново.</p>
+      <Button type="button" className="button button-primary full-button" onClick={startOver}>Начать тест заново</Button>
+      <Button type="button" variant="secondary" className="button button-secondary full-button" onClick={onExit}>На главную</Button>
+    </Card>
+  </main>
+
+  if (!session) return <main className="shell auth-shell friend-invite-shell">
+    <Header eyebrow="ТЕСТ ДЛЯ ДРУГА" />
+    <Card className="auth-card">
+      <p className="eyebrow">ПРИГЛАШЕНИЕ</p>
+      <h2>Проверьте, как вы распознаёте мошенничество</h2>
+      <p className="auth-intro">Вас ждут пять ситуаций. Выберите безопасное действие, отметьте подозрительные фразы и посмотрите разбор. Регистрация не нужна.</p>
+      <Button type="button" className="button button-primary full-button" onClick={startOver}>Начать тест</Button>
+      <Button type="button" variant="secondary" className="button button-secondary full-button" onClick={onExit}>На главную</Button>
+    </Card>
+  </main>
+
+  if (session.index === 5) return <FriendChallengeSummary session={session} onRestart={startOver} onExit={onExit} />
+  if (!entry || !scenario) return <InvalidFriendChallenge onExit={onExit} />
+
+  return <>
+    {storageWarning && <Alert role="status" className="friend-storage-warning">{storageWarning}</Alert>}
+    {entry.checked
+      ? <ReviewScreen scenario={scenario} entry={entry} session={session} onContinue={advanceGuestScenario} onRestart={startOver} />
+      : <ScenarioScreen scenario={scenario} entry={entry} session={session} onAnswer={lockGuestAnswer} onToggle={toggleGuestSegment} onCheck={checkGuestScenario} onContinueCall={continueGuestCall} onRestart={startOver} />}
+  </>
+}
+
+function FriendChallengeSummary({ session, onRestart, onExit }) {
+  const correctAnswers = session.items.filter((item) => item.result?.actionCorrect).length
+  return <main className="shell summary-shell friend-summary-shell">
+    <Header eyebrow="ТЕСТ ЗАВЕРШЕН" />
+    <Card className="summary-card"><p className="eyebrow">ВАШ РЕЗУЛЬТАТ</p><strong className="score">{session.score}<span> / 100</span></strong><p>{correctAnswers} правильных ответов из 5</p></Card>
+    <Button type="button" className="button button-primary full-button" onClick={onRestart}>Пройти тест заново</Button>
+    <Button type="button" variant="secondary" className="button button-secondary full-button" onClick={onExit}>На главную</Button>
+  </main>
 }
 
 function Header({ profile, onLogout, eyebrow = 'ТРЕНАЖЕР МОШЕННИЧЕСКИХ СХЕМ' }) {
@@ -494,7 +669,7 @@ function MistakeTrainingScreen({ profile, onLogout, queue, activeSession, lastSe
   </main>
 }
 
-function HomeScreen({ state, stats, unavailableCategories, profile, learnedScenarioIds, scenarioCount, mistakeCount, trainingActive, onLogout, onStart, onOpenLibrary, onOpenMistakes, onOpenProgress }) {
+function HomeScreen({ state, stats, unavailableCategories, profile, learnedScenarioIds, scenarioCount, mistakeCount, trainingActive, onLogout, onStart, onOpenFriend, onOpenLibrary, onOpenMistakes, onOpenProgress }) {
   const totalRounds = state.completedRounds.length
   const bestScore = totalRounds ? Math.max(...state.completedRounds.map((round) => round.score)) : null
   const canStart = Boolean(state.activeSession) || unavailableCategories.length === 0
@@ -543,6 +718,13 @@ function HomeScreen({ state, stats, unavailableCategories, profile, learnedScena
       <Button type="button" variant="outline" className="home-progress-link" onClick={onOpenProgress}>
         <span className="home-progress-link-icon" aria-hidden="true">↗</span>
         <span><strong>Мой прогресс</strong><small>Результаты и история обучения</small></span>
+        <span className="home-progress-link-arrow" aria-hidden="true">→</span>
+      </Button>
+    </section>
+    <section className="home-progress-link-section" aria-label="Тест для друга">
+      <Button type="button" variant="outline" className="home-progress-link" onClick={onOpenFriend}>
+        <span className="home-progress-link-icon" aria-hidden="true">↗</span>
+        <span><strong>Создать тест для друга</strong><small>Выберите ситуации для отдельного прохождения</small></span>
         <span className="home-progress-link-arrow" aria-hidden="true">→</span>
       </Button>
     </section>
@@ -596,7 +778,7 @@ function FraudStatisticsCard() {
   </section>
 }
 
-function ScenarioScreen({ scenario, entry, session, onAnswer, onToggle, onCheck, onContinueCall }) {
+function ScenarioScreen({ scenario, entry, session, onAnswer, onToggle, onCheck, onContinueCall, onRestart }) {
   const answer = scenario.options.find((option) => option.id === entry.answerId)
   const scenarioFormat = getScenarioFormat(scenario)
   const stepwise = scenario.presentation?.revealMode === 'stepwise'
@@ -621,6 +803,7 @@ function ScenarioScreen({ scenario, entry, session, onAnswer, onToggle, onCheck,
   }
   return <main className="shell scenario-shell">
     <Header />
+    {onRestart && <Button type="button" variant="ghost" className="friend-challenge-restart" onClick={onRestart}>Начать тест заново</Button>}
     <div className="round-progress-row"><span className="round-progress-label">Ситуация {session.index + 1} из {session.items.length}</span><Progress className="progress-track" value={((session.index + 1) / session.items.length) * 100} aria-label={`Ситуация ${session.index + 1} из ${session.items.length}`} /></div>
     <div className="scenario-meta"><Badge className="category-pill">{scenario.category}</Badge></div>
     {showCall && <CallIncomingView scenario={scenario} messages={visibleMessages} renderSegment={renderSegment} renderVisual={renderVisual} />}
@@ -633,7 +816,7 @@ function ScenarioScreen({ scenario, entry, session, onAnswer, onToggle, onCheck,
   </main>
 }
 
-function ReviewScreen({ scenario, entry, session, training = false, onContinue }) {
+function ReviewScreen({ scenario, entry, session, training = false, onContinue, onRestart }) {
   const [activeSegmentId, setActiveSegmentId] = useState(null)
   const explanationPanelRef = useRef(null)
   const activeSegmentRef = useRef(null)
@@ -709,6 +892,7 @@ function ReviewScreen({ scenario, entry, session, training = false, onContinue }
 
   return <main className="shell review-shell">
     <Header eyebrow="РАЗБОР СИТУАЦИИ" />
+    {onRestart && <Button type="button" variant="ghost" className="friend-challenge-restart" onClick={onRestart}>Начать тест заново</Button>}
     <div className="round-progress-row">
       <span className="round-progress-label">Ситуация {session.index + 1} из {session.items.length}</span>
       <Progress className="progress-track" value={((session.index + 1) / session.items.length) * 100} aria-label={`Ситуация ${session.index + 1} из ${session.items.length}`} />
