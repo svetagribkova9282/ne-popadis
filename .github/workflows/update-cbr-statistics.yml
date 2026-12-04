@@ -1,0 +1,158 @@
+name: Check Bank of Russia statistics
+
+on:
+  schedule:
+    - cron: '31 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cbr-statistics-update
+  cancel-in-progress: false
+
+jobs:
+  prepare-update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Inspect official report and compare statistics
+        id: update
+        env:
+          CBR_CANDIDATE_PATH: ${{ runner.temp }}/candidate-fraud-statistics.json
+        run: node scripts/update-stats.mjs
+
+      - name: Find existing statistics pull request
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_BRANCH: automation/cbr-statistics
+        run: |
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$BOT_BRANCH" --state open --json url --jq '.[0].url // ""')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch and validate the pending PR snapshot
+        if: steps.pending.outputs.url != ''
+        env:
+          BOT_BRANCH: automation/cbr-statistics
+          PENDING_SNAPSHOT: ${{ runner.temp }}/pending-fraud-statistics.json
+        run: |
+          if ! git fetch --no-tags origin "refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH"; then
+            echo "::error::Открытый PR найден, но его ветка недоступна. Данные не изменены; проверьте ветку вручную."
+            exit 1
+          fi
+          if ! git show "refs/remotes/origin/$BOT_BRANCH:src/data/fraud-statistics.json" > "$PENDING_SNAPSHOT"; then
+            echo "::error::В ветке открытого PR нет src/data/fraud-statistics.json. Ветка не изменена; проверьте PR вручную."
+            exit 1
+          fi
+
+      - name: Decide whether a new or updated PR is needed
+        if: steps.update.outputs.changed == 'true' || steps.pending.outputs.url != ''
+        id: decision
+        env:
+          CHANGE_DETECTED: ${{ steps.update.outputs.changed }}
+          OPEN_PR_URL: ${{ steps.pending.outputs.url }}
+          CANDIDATE_SNAPSHOT: ${{ runner.temp }}/candidate-fraud-statistics.json
+          PENDING_SNAPSHOT: ${{ runner.temp }}/pending-fraud-statistics.json
+        run: |
+          action="$(node scripts/cbr-pr-policy.mjs "$CHANGE_DETECTED" "$OPEN_PR_URL" "$CANDIDATE_SNAPSHOT" "$PENDING_SNAPSHOT")"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+
+      - name: Explain unchanged candidate already under review
+        if: steps.decision.outputs.action == 'skip'
+        run: echo "Период и показатели совпадают с открытым PR; коммит, push и изменение PR не требуются."
+
+      - name: Install dependencies for candidate validation
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        run: npm ci
+
+      # PRs created with GITHUB_TOKEN do not trigger the regular pull_request workflow.
+      # Run the same application checks here before creating or refreshing the review PR.
+      - name: Test candidate snapshot
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        run: npm test
+
+      - name: Validate scenario bank
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        run: npm run validate:scenarios
+
+      - name: Build candidate site
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        run: npm run build
+
+      - name: Commit the changed snapshot to the automation branch
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        env:
+          BOT_BRANCH: automation/cbr-statistics
+          PENDING_PR_URL: ${{ steps.pending.outputs.url }}
+          PERIOD: ${{ steps.update.outputs.candidatePeriod }}
+        run: |
+          set -euo pipefail
+          candidate_copy="$RUNNER_TEMP/candidate-fraud-statistics.json"
+          cp "$candidate_copy" "$RUNNER_TEMP/candidate-to-commit.json"
+
+          if [[ -n "$PENDING_PR_URL" ]]; then
+            git checkout -B "$BOT_BRANCH" "refs/remotes/origin/$BOT_BRANCH"
+          else
+            if ! remote_refs="$(git ls-remote --heads origin "refs/heads/$BOT_BRANCH")"; then
+              echo "::error::Не удалось проверить существующую ветку автоматизации; ничего не отправлено."
+              exit 1
+            fi
+            if [[ -n "$remote_refs" ]]; then
+              echo "::error::Ветка $BOT_BRANCH существует, но открытый PR не найден. Автоматическая перезапись запрещена; проверьте ветку вручную."
+              exit 1
+            fi
+            git checkout -B "$BOT_BRANCH" main
+          fi
+
+          cp "$RUNNER_TEMP/candidate-to-commit.json" src/data/fraud-statistics.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/data/fraud-statistics.json
+          if git diff --cached --quiet; then
+            echo "::error::Кандидат требует обновления PR, но JSON не изменился. Ветка не изменена; проверьте данные вручную."
+            exit 1
+          fi
+          git commit -m "chore: update Bank of Russia statistics (${PERIOD})"
+          git push origin "HEAD:refs/heads/$BOT_BRANCH"
+
+      - name: Open a pull request for manual review
+        if: steps.decision.outputs.action == 'create'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_BRANCH: automation/cbr-statistics
+          PERIOD: ${{ steps.update.outputs.candidatePeriod }}
+          PR_BODY: ${{ steps.update.outputs.summary }}
+        run: |
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$BOT_BRANCH" \
+            --title "Обновление статистики Банка России: $PERIOD" \
+            --body "$PR_BODY"
+
+      - name: Update the existing pull request instead of creating a duplicate
+        if: steps.decision.outputs.action == 'update'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTING_PR_URL: ${{ steps.pending.outputs.url }}
+          PERIOD: ${{ steps.update.outputs.candidatePeriod }}
+          PR_BODY: ${{ steps.update.outputs.summary }}
+        run: |
+          gh pr edit "$EXISTING_PR_URL" \
+            --title "Обновление статистики Банка России: $PERIOD" \
+            --body "$PR_BODY"
