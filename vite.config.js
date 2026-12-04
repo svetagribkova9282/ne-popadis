@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
+  base: '/ne-popadis/',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
