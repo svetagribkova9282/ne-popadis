@@ -11,7 +11,32 @@ import {
   updateStatistics,
 } from './cbr-statistics.mjs'
 import { decideStatisticsPr, hasSamePublishedStatistics } from './cbr-pr-policy.mjs'
-import snapshot from '../src/data/fraud-statistics.json'
+
+// Isolated baseline fixture. Do not import the application's live JSON here:
+// the scheduled workflow replaces that file with the newly fetched candidate
+// before running tests, while these tests need a stable I-quarter baseline.
+const snapshot = {
+  schemaVersion: 1,
+  source: {
+    title: 'Обзор отчетности об инцидентах информационной безопасности при переводе денежных средств — Банк России',
+    url: 'https://www.cbr.ru/statistics/ib/review_1q_2026/',
+    period: 'I квартал 2026 года',
+    publishedAt: '2026-05-14',
+    fetchedAt: '2026-11-15T10:05:52.437Z',
+  },
+  indicators: {
+    unauthorizedOperations: {
+      label: 'Количество операций без добровольного согласия клиентов',
+      value: 495761,
+      unit: 'операций',
+    },
+    unauthorizedOperationsVolume: {
+      label: 'Объем операций без добровольного согласия клиентов',
+      value: 7397909.76,
+      unit: 'тыс. руб.',
+    },
+  },
+}
 
 const reportLink = (quarter, year = 2026) => `/statistics/ib/review_${quarter}q_${year}/`
 const indexHtml = (latest = 1) => `<html><body>
