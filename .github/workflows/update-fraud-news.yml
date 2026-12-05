@@ -1,0 +1,184 @@
+name: Collect fraud news candidates
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fraud-news-candidates
+  cancel-in-progress: false
+
+jobs:
+  update-candidates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Validate scenario bank
+        run: npm run validate:scenarios
+
+      - name: Build application
+        run: npm run build
+
+      - name: Save main catalog snapshot
+        env:
+          MAIN_SNAPSHOT: ${{ runner.temp }}/main-fraud-news-candidates.json
+        run: |
+          if [[ -f materials/fraud-news-candidates.json ]]; then
+            cp materials/fraud-news-candidates.json "$MAIN_SNAPSHOT"
+          else
+            printf '{"schemaVersion":1,"candidates":[]}\n' > "$MAIN_SNAPSHOT"
+          fi
+
+      - name: Find an open catalog pull request
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_BRANCH: automation/fraud-news-candidates
+        run: |
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$GITHUB_REPOSITORY_OWNER:$BOT_BRANCH" --state open --json url --jq '.[0].url // ""')"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Load the open PR catalog as the update baseline
+        env:
+          BOT_BRANCH: automation/fraud-news-candidates
+          PENDING_PR_URL: ${{ steps.pending.outputs.url }}
+          PENDING_SNAPSHOT: ${{ runner.temp }}/pending-fraud-news-candidates.json
+        run: |
+          set -euo pipefail
+          if [[ -n "$PENDING_PR_URL" ]]; then
+            if ! git fetch --no-tags origin "refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH"; then
+              echo "::error::Открытый PR найден, но его ветка недоступна. Каталог не изменён; требуется ручная проверка."
+              exit 1
+            fi
+            if ! git show "refs/remotes/origin/$BOT_BRANCH:materials/fraud-news-candidates.json" > "$PENDING_SNAPSHOT"; then
+              echo "::error::Ветка открытого PR не содержит JSON каталога. Ветка не изменена; требуется ручная проверка."
+              exit 1
+            fi
+            mkdir -p materials
+            cp "$PENDING_SNAPSHOT" materials/fraud-news-candidates.json
+          else
+            if ! remote_refs="$(git ls-remote --heads origin "refs/heads/$BOT_BRANCH")"; then
+              echo "::error::Не удалось проверить ветку автоматизации; ничего не отправлено."
+              exit 1
+            fi
+            if [[ -n "$remote_refs" ]]; then
+              echo "::error::Ветка $BOT_BRANCH существует без открытого PR. Автоматическая перезапись запрещена; проверьте её вручную."
+              exit 1
+            fi
+            mkdir -p materials
+            if [[ ! -f materials/fraud-news-candidates.json ]]; then
+              printf '{"schemaVersion":1,"candidates":[]}\n' > materials/fraud-news-candidates.json
+            fi
+          fi
+
+      - name: Collect and classify source publications
+        env:
+          COLLECT_DIAGNOSTICS: ${{ runner.temp }}/fraud-news-source-diagnostics.json
+        run: |
+          set +e
+          npm run collect:fraud-news -- --debug 2> "$COLLECT_DIAGNOSTICS"
+          collect_status=$?
+          set -e
+          cat "$COLLECT_DIAGNOSTICS"
+          exit "$collect_status"
+
+      - name: Decide whether the catalog PR needs creation or update
+        id: decision
+        env:
+          MAIN_SNAPSHOT: ${{ runner.temp }}/main-fraud-news-candidates.json
+          CANDIDATE_CATALOG: materials/fraud-news-candidates.json
+          COLLECT_DIAGNOSTICS: ${{ runner.temp }}/fraud-news-source-diagnostics.json
+          PENDING_PR_URL: ${{ steps.pending.outputs.url }}
+          PENDING_SNAPSHOT: ${{ runner.temp }}/pending-fraud-news-candidates.json
+        run: |
+          set -euo pipefail
+          pending_arg=""
+          if [[ -n "$PENDING_PR_URL" ]]; then
+            pending_arg="$PENDING_SNAPSHOT"
+          fi
+          node scripts/fraud-news/pr-policy.mjs \
+            "$MAIN_SNAPSHOT" "$CANDIDATE_CATALOG" "$COLLECT_DIAGNOSTICS" "$pending_arg" \
+            > "$RUNNER_TEMP/fraud-news-pr-decision.json"
+          cat "$RUNNER_TEMP/fraud-news-pr-decision.json"
+          echo "action=$(jq -r '.action' "$RUNNER_TEMP/fraud-news-pr-decision.json")" >> "$GITHUB_OUTPUT"
+          echo "reason=$(jq -r '.reason' "$RUNNER_TEMP/fraud-news-pr-decision.json")" >> "$GITHUB_OUTPUT"
+          jq -r '.body // empty' "$RUNNER_TEMP/fraud-news-pr-decision.json" > "$RUNNER_TEMP/fraud-news-pr-body.md"
+
+      - name: Explain why no PR update is needed
+        if: steps.decision.outputs.action == 'none'
+        env:
+          REASON: ${{ steps.decision.outputs.reason }}
+        run: echo "$REASON"
+
+      - name: Commit the changed catalog to the automation branch
+        if: steps.decision.outputs.action == 'create' || steps.decision.outputs.action == 'update'
+        env:
+          BOT_BRANCH: automation/fraud-news-candidates
+          PENDING_PR_URL: ${{ steps.pending.outputs.url }}
+          CANDIDATE_CATALOG: materials/fraud-news-candidates.json
+          CANDIDATE_COPY: ${{ runner.temp }}/candidate-fraud-news-candidates.json
+        run: |
+          set -euo pipefail
+          cp "$CANDIDATE_CATALOG" "$CANDIDATE_COPY"
+          if [[ -n "$PENDING_PR_URL" ]]; then
+            git checkout -B "$BOT_BRANCH" "refs/remotes/origin/$BOT_BRANCH"
+          else
+            git checkout -B "$BOT_BRANCH" main
+          fi
+          mkdir -p materials
+          cp "$CANDIDATE_COPY" "$CANDIDATE_CATALOG"
+          git add -- materials/fraud-news-candidates.json
+          if git diff --cached --quiet; then
+            echo "::error::Политика определила содержательное изменение, но файл каталога не отличается от ветки. Ветка не изменена."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: update fraud news candidate catalog"
+          git push origin "HEAD:refs/heads/$BOT_BRANCH"
+
+      - name: Open a pull request for manual review
+        if: steps.decision.outputs.action == 'create'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_BRANCH: automation/fraud-news-candidates
+        run: |
+          gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base main \
+            --head "$GITHUB_REPOSITORY_OWNER:$BOT_BRANCH" \
+            --title "Кандидаты мошеннических схем: обновление каталога" \
+            --body-file "$RUNNER_TEMP/fraud-news-pr-body.md"
+
+      - name: Update the existing candidate pull request
+        if: steps.decision.outputs.action == 'update'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTING_PR_URL: ${{ steps.pending.outputs.url }}
+        run: |
+          gh pr edit "$EXISTING_PR_URL" \
+            --title "Кандидаты мошеннических схем: обновление каталога" \
+            --body-file "$RUNNER_TEMP/fraud-news-pr-body.md"

@@ -27,6 +27,24 @@ describe('candidate catalog', () => {
     expect(result.catalog.candidates[0]).toMatchObject({ status: 'rejected', reviewNote: 'уже покрыто' })
     expect(result.added).toBe(0)
   })
+  it('keeps a manually reviewed status and note when a known candidate is collected again', async () => {
+    const dir = await temp(); const file = path.join(dir, 'catalog.json')
+    const item = sample('reviewed', 'Мошенники под видом сотрудника банка просят перевод')
+    const collectors = { tass: async () => [], cbr: async () => [], mvd: async () => [item] }
+    try {
+      await runCatalog({ filePath: file, collectors })
+      const current = await readCatalog(file)
+      current.candidates[0].status = 'covered'
+      current.candidates[0].reviewNote = 'Механика уже представлена существующим сценарием.'
+      await writeCatalogIfChanged(file, current)
+
+      const repeated = await runCatalog({ filePath: file, collectors })
+      const result = await readCatalog(file)
+      expect(repeated.changed).toBe(false)
+      expect(repeated.duplicates).toBe(1)
+      expect(result.candidates[0]).toMatchObject({ status: 'covered', reviewNote: 'Механика уже представлена существующим сценарием.' })
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
   it('limits new items and produces stable output order', () => {
     const result = mergeCandidateCatalog({ schemaVersion: 1, candidates: [] }, [sample('a', 'Одна схема мошенничества'), sample('b', 'Другая схема обмана')], { maxNew: 1 })
     expect(result.added).toBe(1); expect(result.skipped).toBe(1)
