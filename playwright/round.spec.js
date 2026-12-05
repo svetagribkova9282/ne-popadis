@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import scenarios from '../src/data/scenarios.json' with { type: 'json' }
 
-const email = process.env.E2E_SUPABASE_EMAIL?.trim()
+const email = process.env.E2E_SUPABASE_EMAIL
 const password = process.env.E2E_SUPABASE_PASSWORD
 
 // Avoid storing Supabase auth request bodies or session headers in trace artifacts.
@@ -12,6 +12,32 @@ function redactDiagnosticText(value) {
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted email]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted token]')
+}
+
+async function getFieldValidityFlags(locator, sourceValue) {
+  if (!(await locator.count())) {
+    return { found: false, nonEmpty: false, matchesTrim: false, sourceMatchesTrim: sourceValue === sourceValue.trim(), valid: false, typeMismatch: false, valueMissing: false }
+  }
+
+  return locator.evaluate((field, originalValue) => ({
+    found: true,
+    nonEmpty: field.value.length > 0,
+    matchesTrim: field.value === field.value.trim(),
+    sourceMatchesTrim: originalValue === originalValue.trim(),
+    valid: field.validity.valid,
+    typeMismatch: field.validity.typeMismatch,
+    valueMissing: field.validity.valueMissing,
+  }), sourceValue)
+}
+
+function assertFieldValidity(flags, label) {
+  if (!flags.found) throw new Error(`Поле ${label} не найдено по доступной метке.`)
+  if (label === 'Email' && !flags.sourceMatchesTrim) {
+    throw new Error('В E2E_SUPABASE_EMAIL есть ведущие или конечные пробелы. Удалите их в Settings → Secrets and variables → Actions; тест не изменяет секрет автоматически.')
+  }
+  if (!flags.nonEmpty || flags.valueMissing) throw new Error(`Поле ${label} пустое; только булевы признаки: ${JSON.stringify(flags)}.`)
+  if (flags.typeMismatch) throw new Error(`Поле ${label} имеет неподходящий формат (typeMismatch=true); только булевы признаки: ${JSON.stringify(flags)}.`)
+  if (!flags.valid) throw new Error(`Поле ${label} не прошло HTML-валидацию по другой причине; только булевы признаки: ${JSON.stringify(flags)}.`)
 }
 
 async function inspectAccountScreen(page) {
@@ -133,8 +159,8 @@ async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors
     },
     form: {
       submitEventObserved: authProbe.formSubmitSeen,
-      emailValid: authProbe.emailValid,
-      passwordValid: authProbe.passwordValid,
+      email: authProbe.emailValidity,
+      password: authProbe.passwordValidity,
     },
     failedScriptResources: authProbe.failedScriptResources,
   }
@@ -190,7 +216,7 @@ async function verifyReloadedReview(page, scenarioTitle, resultText) {
 }
 
 test('a dedicated Supabase account can complete and restore a full five-situation round', async ({ page }, testInfo) => {
-  test.skip(!email || !password, 'Set E2E_SUPABASE_EMAIL and E2E_SUPABASE_PASSWORD for a dedicated, disposable smoke account.')
+  test.skip(!email?.trim() || !password, 'Set E2E_SUPABASE_EMAIL and E2E_SUPABASE_PASSWORD for a dedicated, disposable smoke account.')
   test.setTimeout(180_000)
 
   const runtimeErrors = []
@@ -204,8 +230,8 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     responseOk: null,
     requestFailed: null,
     formSubmitSeen: false,
-    emailValid: null,
-    passwordValid: null,
+    emailValidity: null,
+    passwordValidity: null,
     failedScriptResources: [],
   }
   page.on('pageerror', (error) => runtimeErrors.push(error.message))
@@ -264,14 +290,10 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     await expect(passwordInput).toHaveAttribute('type', 'password')
     await emailInput.fill(email)
     await passwordInput.fill(password)
-    const validity = await page.locator('.auth-shell .auth-form').evaluate((form) => ({
-      email: form.querySelector('#auth-email')?.validity.valid ?? false,
-      password: form.querySelector('#auth-password')?.validity.valid ?? false,
-    }))
-    authProbe.emailValid = validity.email
-    authProbe.passwordValid = validity.password
-    expect(validity.email, 'Email должен проходить HTML-валидацию перед отправкой формы.').toBe(true)
-    expect(validity.password, 'Пароль должен проходить HTML-валидацию перед отправкой формы.').toBe(true)
+    authProbe.emailValidity = await getFieldValidityFlags(emailInput, email)
+    authProbe.passwordValidity = await getFieldValidityFlags(passwordInput, password)
+    assertFieldValidity(authProbe.emailValidity, 'Email')
+    assertFieldValidity(authProbe.passwordValidity, 'Пароль')
     await page.locator('.auth-shell .auth-form').evaluate((form) => {
       window.__personalSmokeSubmitObserved = false
       form.addEventListener('submit', () => {
@@ -290,7 +312,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
       ).toBe(true)
       authProbe.formSubmitSeen = true
     } catch {
-      throw new Error(`Кнопка «Войти» была нажата, но событие отправки формы не произошло. Проверьте HTML-валидацию (email valid: ${authProbe.emailValid}, password valid: ${authProbe.passwordValid}) и обработчик формы.`)
+      throw new Error(`Кнопка «Войти» была нажата, но событие отправки формы не произошло. HTML-валидация: email ${JSON.stringify(authProbe.emailValidity)}, пароль ${JSON.stringify(authProbe.passwordValidity)}.`)
     }
 
     stage = 'waiting for Auth and account data'
