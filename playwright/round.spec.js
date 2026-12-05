@@ -130,10 +130,18 @@ function describeAuthProbe(probe) {
 }
 
 async function waitForSaveConfirmation(page) {
-  const saved = page.getByRole('status').filter({ hasText: 'Игровой прогресс сохранён.' })
-  const error = page.getByRole('alert')
-  await expect(saved.or(error)).toBeVisible({ timeout: 30_000 })
-  await throwOnVisibleAppError(page, 'Сохранение игрового прогресса')
+  const saved = page.locator('.game-sync-banner[role="status"]')
+    .getByText('Игровой прогресс сохранён.', { exact: true })
+  const saveError = page.locator('.game-sync-banner[role="alert"]')
+
+  // Only the sync banner reflects the server RPC result. Alerts in the review
+  // content are part of the game UI and must not be mistaken for save errors.
+  await expect(saved.or(saveError)).toBeVisible({ timeout: 30_000 })
+  if (await saveError.isVisible()) {
+    const message = redactDiagnosticText((await saveError.innerText()).trim())
+    throw new Error(`Сервер не подтвердил сохранение игрового прогресса: ${message}`)
+  }
+  await expect(saved).toBeVisible()
 }
 
 async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors, authProbe) {
