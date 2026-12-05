@@ -11,7 +11,8 @@
     "collect:fraud-news:tass": "node scripts/fraud-news/tass.mjs",
     "test": "vitest run",
     "test:smoke": "playwright test",
-    "validate:scenarios": "node scripts/validate-scenarios.mjs"
+    "validate:scenarios": "node scripts/validate-scenarios.mjs",
+    "collect:fraud-news:cbr": "node scripts/fraud-news/cbr.mjs"
   },
   "keywords": [],
   "author": "",
