@@ -2,7 +2,7 @@ name: Test and deploy to GitHub Pages
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
@@ -37,8 +37,37 @@ jobs:
       - name: Validate scenario bank
         run: npm run validate:scenarios
 
+      - name: Check Supabase settings for production
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ]; then
+            echo "::error::Missing repository Actions variable VITE_SUPABASE_URL. Production build stopped."
+            exit 1
+          fi
+          if [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Missing repository Actions variable VITE_SUPABASE_PUBLISHABLE_KEY. Production build stopped."
+            exit 1
+          fi
+
       - name: Build production site
         run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+
+      - name: Check dedicated smoke account for production
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          E2E_SUPABASE_EMAIL: ${{ secrets.E2E_SUPABASE_EMAIL }}
+          E2E_SUPABASE_PASSWORD: ${{ secrets.E2E_SUPABASE_PASSWORD }}
+        run: |
+          if [ -z "$E2E_SUPABASE_EMAIL" ] || [ -z "$E2E_SUPABASE_PASSWORD" ]; then
+            echo "::error::Configure E2E_SUPABASE_EMAIL and E2E_SUPABASE_PASSWORD repository secrets for the dedicated smoke account."
+            exit 1
+          fi
 
       - name: Diagnose dependency vulnerabilities
         run: |
@@ -49,13 +78,13 @@ jobs:
           exit 0
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
   deploy:
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build-and-test
     runs-on: ubuntu-latest
     permissions:
@@ -70,7 +99,7 @@ jobs:
         uses: actions/deploy-pages@v5
 
   smoke:
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: deploy
     runs-on: ubuntu-latest
     steps:
@@ -93,6 +122,8 @@ jobs:
         run: npm run test:smoke
         env:
           PLAYWRIGHT_BASE_URL: https://svetagribkova9282.github.io/ne-popadis/
+          E2E_SUPABASE_EMAIL: ${{ secrets.E2E_SUPABASE_EMAIL }}
+          E2E_SUPABASE_PASSWORD: ${{ secrets.E2E_SUPABASE_PASSWORD }}
 
       - name: Upload Playwright diagnostics
         if: failure()

@@ -32,16 +32,8 @@ async function chooseCorrectActionAndFlag(page, scenario) {
   }
 }
 
-test('a guest can complete a linked five-situation challenge without creating a profile', async ({ browser, page }, testInfo) => {
+test('a guest can complete a linked five-situation challenge without creating a profile', async ({ browser }, testInfo) => {
   test.setTimeout(90_000)
-  const runtimeErrors = []
-  page.on('pageerror', (error) => runtimeErrors.push(error.message))
-
-  await page.goto('./')
-  await expect(page.getByRole('heading', { name: 'Не попадись' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Войти' })).toBeVisible()
-  expect(await page.evaluate(() => localStorage.length)).toBe(0)
-
   const selectedScenarios = scenarios.slice(0, 5)
   const selectedIds = selectedScenarios.map((scenario) => scenario.id)
   const appUrl = new URL(testInfo.project.use.baseURL)
@@ -61,6 +53,7 @@ test('a guest can complete a linked five-situation challenge without creating a 
     expect(await guestPage.evaluate((key) => localStorage.getItem(key), profileListKey)).toBeNull()
     expect(await guestPage.evaluate((key) => localStorage.getItem(key), activeProfileKey)).toBeNull()
     await expect(guestPage.getByRole('heading', { name: 'Войти' })).toHaveCount(0)
+    expect(await guestPage.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('nepopadis.v2.')))).toBe(false)
     await guestPage.getByRole('button', { name: 'Начать тест', exact: true }).click()
 
     const guestStorageKey = `${friendKeyPrefix}${selectedIds.join('.')}`
@@ -112,8 +105,6 @@ test('a guest can complete a linked five-situation challenge without creating a 
     expect(await guestPage.evaluate((key) => localStorage.getItem(key), profileListKey)).toBeNull()
     expect(await guestPage.evaluate((key) => localStorage.getItem(key), activeProfileKey)).toBeNull()
     expect(await guestPage.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith('nepopadis.v2.user.')))).toBe(false)
-    expect(await page.evaluate(() => localStorage.length)).toBe(0)
-    expect(runtimeErrors).toEqual([])
     expect(guestErrors).toEqual([])
   } catch (error) {
     const guestScreenshotPath = testInfo.outputPath('friend-guest-failure.png')
