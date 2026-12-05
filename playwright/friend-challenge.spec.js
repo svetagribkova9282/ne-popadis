@@ -78,7 +78,10 @@ test('a guest can complete a linked five-situation challenge without creating a 
     expect(checkedAfterReload).toEqual(checkedBeforeReload)
 
     for (let index = 1; index < selectedScenarios.length; index += 1) {
-      await guestPage.getByRole('button', { name: 'Следующий сценарий', exact: true }).click()
+      await guestPage.getByRole('button', {
+        name: index === selectedScenarios.length - 1 ? 'К итогу раунда' : 'Следующий сценарий',
+        exact: true,
+      }).click()
       const scenario = selectedScenarios[index]
       await expect(guestPage.getByText(scenario.title, { exact: true })).toBeVisible()
       await expect(guestPage.getByText(`Ситуация ${index + 1} из 5`, { exact: true })).toBeVisible()
