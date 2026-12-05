@@ -50,21 +50,29 @@ async function inspectAccountScreen(page) {
 
 async function waitForAccountState(page, { allowDisplayName = true, onState = () => {} } = {}) {
   const successfulStates = ['home', 'summary', 'scenario', 'review', ...(allowDisplayName ? ['needs-display-name'] : [])]
-  const terminalStates = [...successfulStates, 'error', 'notice', 'auth-form']
-  const terminalPattern = new RegExp(`^(?:${terminalStates.join('|')})$`)
   let latestState = { kind: 'not-observed' }
 
-  await expect.poll(async () => {
-    latestState = await inspectAccountScreen(page)
-    onState(latestState)
-    return latestState.kind
-  }, { timeout: 45_000 }).toMatch(terminalPattern)
+  try {
+    await expect.poll(async () => {
+      latestState = await inspectAccountScreen(page)
+      onState(latestState)
+      // The form can still be visible on the first poll immediately after
+      // click(), before React has rendered the pending state. Treat it as
+      // intermediate; only a confirmed game/authenticated state or an actual
+      // visible error ends this wait.
+      if (latestState.kind === 'error') return 'error'
+      if (successfulStates.includes(latestState.kind)) return 'success'
+      return 'pending'
+    }, { timeout: 45_000 }).toMatch(/^(success|error)$/)
+  } catch {
+    if (latestState.kind === 'auth-form' || latestState.kind === 'auth-pending') {
+      throw new Error(`Вход не завершился за отведённое время: форма авторизации осталась на экране без сообщения об ошибке (состояние: ${latestState.kind}, кнопка: ${latestState.message || 'не определена'}).`)
+    }
+    throw new Error(`Не удалось дождаться подтверждённого входа или ошибки Auth за отведённое время (последнее состояние: ${JSON.stringify(latestState)}).`)
+  }
 
   if (latestState.kind === 'error') throw new Error(`Вход или загрузка игрового состояния завершились ошибкой: ${latestState.message}`)
   if (latestState.kind === 'notice') throw new Error(`После входа показано сообщение вместо игры: ${latestState.message}`)
-  if (latestState.kind === 'auth-form') {
-    throw new Error(`После отправки формы остался экран входа без сообщения об ошибке (кнопка: ${latestState.message || 'не определена'}).`)
-  }
 
   return latestState
 }
