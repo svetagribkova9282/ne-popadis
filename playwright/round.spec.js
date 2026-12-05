@@ -270,8 +270,8 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     }))
     authProbe.emailValid = validity.email
     authProbe.passwordValid = validity.password
-    await expect(emailInput).toBeValid()
-    await expect(passwordInput).toBeValid()
+    expect(validity.email, 'Email должен проходить HTML-валидацию перед отправкой формы.').toBe(true)
+    expect(validity.password, 'Пароль должен проходить HTML-валидацию перед отправкой формы.').toBe(true)
     await page.locator('.auth-shell .auth-form').evaluate((form) => {
       window.__personalSmokeSubmitObserved = false
       form.addEventListener('submit', () => {
