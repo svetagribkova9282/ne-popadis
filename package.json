@@ -13,7 +13,8 @@
     "test:smoke": "playwright test",
     "validate:scenarios": "node scripts/validate-scenarios.mjs",
     "collect:fraud-news:cbr": "node scripts/fraud-news/cbr.mjs",
-    "collect:fraud-news:mvd": "node scripts/fraud-news/mvd.mjs"
+    "collect:fraud-news:mvd": "node scripts/fraud-news/mvd.mjs",
+    "collect:fraud-news": "node scripts/fraud-news/catalog.mjs"
   },
   "keywords": [],
   "author": "",

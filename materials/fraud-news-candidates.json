@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "candidates": [
+    {
+      "id": "a06a9d5610a09e327876594fd312ff196a14b1f81482fa0cba48698634116649",
+      "source": "МВД Медиа",
+      "title": "Российские киберполицейские раскрыли новую схему мошенничества с имитацией взлома «Госуслуг»",
+      "publishedAt": "2026-12-04T00:00:00.000Z",
+      "url": "https://mvdmedia.ru/news/obshchestvo/rossiyskie-kiberpolitseyskie-raskryli-novuyu-skhemu-moshennichestva-s-imitatsiey-vzloma-gosuslug/",
+      "summary": "Пользователям демонстрируют видеоанимацию с инсценировкой хищения персональных данных, сканирования СМС-сообщений и перехвата кодов авторизации.",
+      "categoryHint": "Банк и официальные лица",
+      "relevanceReasons": [
+        "Возможная конкретная механика; первоисточник необходимо изучить для уточнения деталей."
+      ],
+      "matchedScenarioIds": [],
+      "similarScenarios": [],
+      "matchedSignals": [
+        "прямо назван цифровой механизм обмана"
+      ],
+      "status": "needs_review"
+    },
+    {
+      "id": "11c22853c22598277d1ea52cc8b8e06457c50296f0b3424bcbd1f033f7bf86d2",
+      "source": "Банк России",
+      "title": "Просят перезвонить «госслужащие» – это тревожный звоночек",
+      "publishedAt": "2026-09-28T00:00:00.000Z",
+      "url": "https://www.cbr.ru/information_security/pmp/typical_fraudulent_schemes/28092026/",
+      "categoryHint": "Банк и официальные лица",
+      "relevanceReasons": [
+        "Публикация прошла эвристическую тематическую фильтрацию источника; требуется ручная проверка."
+      ],
+      "matchedScenarioIds": [],
+      "similarScenarios": [],
+      "matchedSignals": [
+        "канал явно указан: телефонный звонок",
+        "прямо указана подмена роли/организации"
+      ],
+      "status": "needs_review"
+    },
+    {
+      "id": "9758c34fd569716a2439544e418e60fd9c984e88b40e52c1fc5ada6774441748",
+      "source": "Банк России",
+      "title": "Мошенники используют новую схему обмана с «заменой счета» в Центробанке",
+      "publishedAt": "2026-07-16T00:00:00.000Z",
+      "url": "https://www.cbr.ru/information_security/pmp/typical_fraudulent_schemes/16072026/",
+      "categoryHint": "Банк и официальные лица",
+      "relevanceReasons": [
+        "Публикация прошла эвристическую тематическую фильтрацию источника; требуется ручная проверка."
+      ],
+      "matchedScenarioIds": [],
+      "similarScenarios": [],
+      "matchedSignals": [],
+      "status": "needs_review"
+    },
+    {
+      "id": "8dc292939f57b94fc7637c970bcd8f87983785cf74184d5280378d3dc8c75657",
+      "source": "Банк России",
+      "title": "Кибермошенники похищают деньги с помощью рассылки «полезных» файлов",
+      "publishedAt": "2026-02-27T00:00:00.000Z",
+      "url": "https://www.cbr.ru/information_security/pmp/typical_fraudulent_schemes/27022026/",
+      "categoryHint": null,
+      "relevanceReasons": [
+        "Публикация прошла эвристическую тематическую фильтрацию источника; требуется ручная проверка."
+      ],
+      "matchedScenarioIds": [],
+      "similarScenarios": [],
+      "matchedSignals": [],
+      "status": "needs_review"
+    }
+  ]
+}
