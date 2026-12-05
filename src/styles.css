@@ -704,15 +704,15 @@ a { color: var(--green); }
 .auth-shell .auth-card > .eyebrow { color: var(--app-plum); }
 .auth-shell .auth-card h2 { color: var(--app-ink); font-family: var(--app-serif); font-size: clamp(31px, 6vw, 39px); font-weight: 500; letter-spacing: -.025em; }
 .auth-shell .auth-intro { color: #625b66; font-size: 15px; }
-.auth-shell .auth-mode-switch { padding: 4px; border-radius: 999px; background: #f4eef5; }
-.auth-shell .auth-mode-switch button { min-height: 44px; border-radius: 999px; }
-.auth-shell .auth-mode-switch button[aria-pressed="true"] { background: var(--app-plum); color: #fff; }
-.auth-shell .auth-mode-switch button[aria-pressed="false"] { background: transparent; color: #625b66; }
+.auth-shell .auth-mode-switch { display: flex; align-items: center; justify-content: center; gap: 5px; margin: 8px 0 0; color: #625b66; font-size: 13px; }
+.auth-shell .auth-mode-switch button.auth-mode-link { min-height: 36px; padding-inline: 5px; color: var(--app-plum); }
 .auth-shell .auth-form label { color: #453d49; font-size: 13px; }
 .auth-shell .auth-form input { min-height: 52px; border-color: #d8cddc; border-radius: 14px; background: #fff; color: var(--app-ink); }
 .auth-shell .auth-form input:focus-visible { border-color: var(--app-plum); }
 .auth-shell .auth-disclaimer { border: 0; border-left: 3px solid #b7d3c3; border-radius: 0 12px 12px 0; background: #f1f6f2; color: #506157; }
 .auth-shell .auth-error { border-radius: 13px; }
+.auth-shell .auth-status { margin: 8px 0 0; color: #38634d; font-size: 13px; line-height: 1.5; }
+.auth-shell .auth-link-button { display: flex; width: 100%; min-height: 42px; margin-top: 8px; color: var(--app-plum); white-space: normal; }
 
 @media (max-width: 480px) {
   .scenario-shell,
@@ -1884,3 +1884,20 @@ a { color: #087d7c; text-underline-offset: 3px; }
 @media (max-width: 600px) {
   .review-shell .answer-rationale { margin-left: 33px; padding-left: 10px; }
 }
+
+.game-sync-banner {
+  width: min(100% - 32px, 760px);
+  margin: 12px auto;
+  padding: 11px 14px;
+  border: 1px solid #d6ddd8;
+  border-radius: 14px;
+  background: #f1f6f2;
+  color: #355144;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.game-sync-banner p { margin: 0; }
+.game-sync-banner button { margin: 8px 8px 0 0; white-space: normal; }
+.game-sync-error, .game-sync-conflict { border-color: #d7aaa2; background: #fbefec; color: #7d332c; }
+.game-sync-conflict .game-sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.game-sync-conflict .game-sync-actions button { margin-right: 0; }

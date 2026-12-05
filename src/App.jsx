@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import scenarios from './data/scenarios.json'
 import fraudStatistics from './data/fraud-statistics.json'
-import { calculateResult, createInitialState, createRound, getStats, getUnavailableCategories, updateEntry } from './game/game.js'
-import { loginLocalProfile, registerLocalProfile } from './auth/profiles.js'
-import { clearActiveProfile, getActiveProfile, hasLegacyState, readProfiles, readProfileState, saveProfileState } from './storage/profileStorage.js'
+import { calculateResult, createRound, getStats, getUnavailableCategories, updateEntry } from './game/game.js'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +20,7 @@ import { getProgressData } from './progress/progress.js'
 import { ProgressScreen } from './components/progress/ProgressScreen.jsx'
 import { ScenarioSources } from './components/common/ScenarioSources.jsx'
 import { createFriendSession, readFriendChallenge, readFriendSessionState, saveFriendSession } from './game/friendChallenge.js'
+import { SupabaseAuthGate } from './auth/SupabaseAuthGate.jsx'
 
 function handleSegmentKeyDown(event, segmentId, onToggle) {
   if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
@@ -55,29 +54,22 @@ function App() {
 
   if (friendRoute.kind === 'valid') return <FriendChallengeApp ids={friendRoute.ids} onExit={exitFriendRoute} />
   if (friendRoute.kind === 'invalid') return <InvalidFriendChallenge onExit={exitFriendRoute} />
-  return <AuthenticatedApp />
+  return <SupabaseAuthGate>
+    {({ user, record, persistState, onSignOut, restoreToken }) => <AuthenticatedApp
+      user={user}
+      gameRecord={record}
+      persistState={persistState}
+      onSignOut={onSignOut}
+      restoreToken={restoreToken}
+    />}
+  </SupabaseAuthGate>
 }
 
-function AuthenticatedApp() {
-  const [profiles, setProfiles] = useState(readProfiles)
-  const [bootState] = useState(() => {
-    const profile = getActiveProfile(profiles)
-    try {
-      return { profile, state: profile ? readProfileState(profile) : createInitialState(), error: false }
-    } catch {
-      return { profile, state: createInitialState(profile || undefined), error: true }
-    }
-  })
-  const [currentProfile, setCurrentProfile] = useState(bootState.profile)
-  const [state, setState] = useState(bootState.state)
+function AuthenticatedApp({ user, gameRecord, persistState, onSignOut, restoreToken }) {
+  const currentProfile = { id: user.id, name: gameRecord.display_name }
+  const [state, setState] = useState(gameRecord.game_state)
   const stateRef = useRef(state)
-  const profileRef = useRef(currentProfile)
-  const [storageError, setStorageError] = useState(bootState.error)
-  const [corruptProfileName] = useState(bootState.error ? bootState.profile?.name : '')
   const [primaryView, setPrimaryView] = useState('home')
-  const [authError, setAuthError] = useState('')
-  const [authBusy, setAuthBusy] = useState(false)
-  const [authMode, setAuthMode] = useState(hasLegacyState() && !profiles.some((profile) => profile.migratedLegacy) ? 'migrate' : 'login')
   const scenarioById = new Map(scenarios.map((scenario) => [scenario.id, scenario]))
   const sessionMode = primaryView === 'mistake-training' ? 'mistake-training' : 'round'
   const session = sessionMode === 'mistake-training' ? state.mistakeTraining?.activeSession : state.activeSession
@@ -90,18 +82,20 @@ function AuthenticatedApp() {
   const progressData = getProgressData(state, scenarios)
 
   function commit(updater) {
-    const profile = profileRef.current
-    if (!profile) return
     const next = updater(stateRef.current)
-    try {
-      saveProfileState(profile, next)
-      stateRef.current = next
-      setState(next)
-      setStorageError(false)
-    } catch {
-      setStorageError(true)
-    }
+    if (!next || next === stateRef.current) return false
+    stateRef.current = next
+    setState(next)
+    persistState(next)
+    return true
   }
+
+  useEffect(() => {
+    if (restoreToken === 0) return
+    stateRef.current = gameRecord.game_state
+    setState(gameRecord.game_state)
+    setPrimaryView('home')
+  }, [restoreToken, gameRecord.game_state])
 
   function startRound() {
     if (stateRef.current.activeSession) {
@@ -251,70 +245,6 @@ function AuthenticatedApp() {
     setPrimaryView('home')
   }
 
-  async function handleRegister(name, password) {
-    setAuthError('')
-    setAuthBusy(true)
-    try {
-      const result = await registerLocalProfile(name, password, { migrate: authMode === 'migrate' })
-      setProfiles(result.profiles)
-      profileRef.current = result.profile
-      stateRef.current = result.state
-      setCurrentProfile(result.profile)
-      setState(result.state)
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Не удалось создать профиль. Попробуйте еще раз.')
-    } finally {
-      setAuthBusy(false)
-    }
-  }
-
-  async function handleLogin(name, password) {
-    setAuthError('')
-    setAuthBusy(true)
-    try {
-      const result = await loginLocalProfile(name, password)
-      setProfiles(readProfiles())
-      profileRef.current = result.profile
-      stateRef.current = result.state
-      setCurrentProfile(result.profile)
-      setState(result.state)
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Не удалось войти. Проверьте данные и повторите попытку.')
-    } finally {
-      setAuthBusy(false)
-    }
-  }
-
-  function handleLogout() {
-    try {
-      clearActiveProfile()
-      profileRef.current = null
-      stateRef.current = createInitialState()
-      setCurrentProfile(null)
-      setState(createInitialState())
-      setAuthError('')
-      setAuthMode('login')
-      setPrimaryView('home')
-    } catch {
-      setStorageError(true)
-    }
-  }
-
-  if (storageError) {
-    return <main className="shell"><Alert variant="destructive" className="storage-error">Не удалось загрузить данные профиля «{corruptProfileName || 'Текущий профиль'}». Исходная запись сохранена без изменений. Можно выйти и создать другой профиль.</Alert><Button type="button" className="button button-primary" onClick={handleLogout}>Выбрать другой профиль</Button></main>
-  }
-
-  if (!currentProfile) {
-    return <AuthScreen
-      mode={authMode}
-      onModeChange={setAuthMode}
-      onLogin={handleLogin}
-      onRegister={handleRegister}
-      busy={authBusy}
-      error={authError}
-    />
-  }
-
   if (primaryView === 'game' && session && scenario && entry) {
     if (entry.checked) {
       return <ReviewScreen scenario={scenario} entry={entry} session={session} onContinue={advance} />
@@ -338,7 +268,7 @@ function AuthenticatedApp() {
   if (primaryView === 'mistakes') {
     return <MistakeTrainingScreen
       profile={currentProfile}
-      onLogout={handleLogout}
+      onLogout={onSignOut}
       queue={mistakeQueue}
       activeSession={state.mistakeTraining?.activeSession}
       lastSessionSummary={state.mistakeTraining?.lastSessionSummary}
@@ -355,7 +285,7 @@ function AuthenticatedApp() {
       data={progressData}
       mistakeCount={mistakeQueue.length}
       onBack={() => setPrimaryView('home')}
-      onLogout={handleLogout}
+      onLogout={onSignOut}
       onOpenMistakes={openMistakeTraining}
     />
   }
@@ -373,12 +303,12 @@ function AuthenticatedApp() {
       scenarios={scenarios}
       learnedScenarioIds={learnedScenarioIds}
       profile={currentProfile}
-      onLogout={handleLogout}
+      onLogout={onSignOut}
       onBack={() => setPrimaryView('home')}
     />
   }
 
-  return <HomeScreen state={state} stats={stats} unavailableCategories={unavailableCategories} profile={currentProfile} learnedScenarioIds={learnedScenarioIds} scenarioCount={scenarios.length} mistakeCount={mistakeQueue.length} trainingActive={Boolean(state.mistakeTraining?.activeSession)} onLogout={handleLogout} onStart={startRound} onOpenFriend={() => setPrimaryView('friend-create')} onOpenLibrary={() => setPrimaryView('library')} onOpenMistakes={openMistakeTraining} onOpenProgress={() => setPrimaryView('progress')} />
+  return <HomeScreen state={state} stats={stats} unavailableCategories={unavailableCategories} profile={currentProfile} learnedScenarioIds={learnedScenarioIds} scenarioCount={scenarios.length} mistakeCount={mistakeQueue.length} trainingActive={Boolean(state.mistakeTraining?.activeSession)} onLogout={onSignOut} onStart={startRound} onOpenFriend={() => setPrimaryView('friend-create')} onOpenLibrary={() => setPrimaryView('library')} onOpenMistakes={openMistakeTraining} onOpenProgress={() => setPrimaryView('progress')} />
 }
 
 function InvalidFriendChallenge({ onExit }) {
@@ -536,42 +466,7 @@ function FriendChallengeSummary({ session, onRestart, onExit }) {
 }
 
 function Header({ profile, onLogout, eyebrow = 'ТРЕНАЖЕР МОШЕННИЧЕСКИХ СХЕМ' }) {
-  return <header className={`topbar ${profile ? 'topbar-home' : 'topbar-game'}`}><span className="brand-mark"><img src={fraudMark} alt="" aria-hidden="true" /></span><div className="brand-copy"><p className="eyebrow">{eyebrow}</p><h1>Не попадись</h1></div>{profile && <div className="profile-actions"><span className="profile-name" title={profile.name}>{profile.name}</span><Button type="button" variant="secondary" className="profile-switch" onClick={onLogout}>Сменить профиль</Button></div>}</header>
-}
-
-function AuthScreen({ mode, onModeChange, onLogin, onRegister, busy, error }) {
-  const [name, setName] = useState('')
-  const [password, setPassword] = useState('')
-  const migrating = mode === 'migrate'
-  const registering = mode === 'register' || migrating
-
-  function submit(event) {
-    event.preventDefault()
-    if (registering) onRegister(name, password)
-    else onLogin(name, password)
-  }
-
-  return <main className="shell auth-shell">
-    <header className="topbar auth-topbar"><span className="brand-mark"><img src={fraudMark} alt="" aria-hidden="true" /></span><div className="brand-copy"><p className="eyebrow">ЛОКАЛЬНЫЙ ПРОФИЛЬ</p><h1>Не попадись</h1></div></header>
-    <Card className="auth-card">
-      {!migrating && <p className="eyebrow">УЧЕБНЫЙ РЕЖИМ</p>}
-      <h2>{migrating ? 'Сохраните свой прогресс' : registering ? 'Создать профиль' : 'Войти в профиль'}</h2>
-      {migrating && <p className="auth-intro">В этом браузере найдена сохраненная игра. Создайте профиль, чтобы продолжить с того же места</p>}
-      {!migrating && <div className="auth-mode-switch" role="group" aria-label="Действие с профилем">
-        <Button type="button" variant={!registering ? 'default' : 'secondary'} aria-pressed={!registering} onClick={() => { onModeChange('login'); setPassword('') }}>Вход</Button>
-        <Button type="button" variant={registering ? 'default' : 'secondary'} aria-pressed={registering} onClick={() => { onModeChange('register'); setPassword('') }}>Регистрация</Button>
-      </div>}
-      <form className="auth-form" onSubmit={submit}>
-        <label htmlFor="profile-name">Имя профиля</label>
-        <input id="profile-name" name="username" type="text" autoComplete="username" minLength={2} maxLength={32} value={name} onChange={(event) => setName(event.target.value)} required />
-        <label htmlFor="profile-password">Пароль</label>
-        <input id="profile-password" name="password" type="password" autoComplete={registering ? 'new-password' : 'current-password'} minLength={registering ? 8 : undefined} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} required />
-        {error && <Alert variant="destructive" className="auth-error" role="alert">{error}</Alert>}
-        <Button type="submit" className="button button-primary auth-submit" disabled={busy}>{busy ? 'Подождите…' : migrating ? 'Сохранить прогресс и продолжить' : registering ? 'Создать профиль' : 'Войти'}</Button>
-      </form>
-      <p className="auth-disclaimer">Это локальный учебный профиль. Используйте пароль, который не применяете в других сервисах</p>
-    </Card>
-  </main>
+  return <header className={`topbar ${profile ? 'topbar-home' : 'topbar-game'}`}><span className="brand-mark"><img src={fraudMark} alt="" aria-hidden="true" /></span><div className="brand-copy"><p className="eyebrow">{eyebrow}</p><h1>Не попадись</h1></div>{profile && <div className="profile-actions"><span className="profile-name" title={profile.name}>{profile.name}</span><Button type="button" variant="secondary" className="profile-switch" onClick={onLogout}>Выйти</Button></div>}</header>
 }
 
 function WeaknessCards({ stats, emptyMessage = 'Статистика появится после прохождения ситуаций.' }) {

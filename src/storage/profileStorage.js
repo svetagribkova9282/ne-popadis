@@ -46,7 +46,7 @@ function validRound(round) {
     && round.items.every((item) => item.checked && item.result !== null)
 }
 
-function isValidProfileState(state, profile) {
+export function isValidProfileState(state, profile) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return false
   if (!state.profile || state.profile.id !== profile.id || state.profile.name !== profile.name) return false
   if (!validSession(state.activeSession) || !Array.isArray(state.completedRounds) || !state.completedRounds.every(validRound)) return false

@@ -1,12 +1,38 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from './App.jsx'
 import scenarios from './data/scenarios.json'
 import { createInitialState } from './game/game.js'
 import { createPasswordRecord } from './auth/password.js'
-import { activateProfile, profileStateKey, registerProfileRecord, saveProfileState, storeInitialProfileState } from './storage/profileStorage.js'
+import { activateProfile, profileStateKey, registerProfileRecord, storeInitialProfileState } from './storage/profileStorage.js'
+import { friendSessionStorageKey } from './game/friendChallenge.js'
+
+// App gameplay tests use a test-only cloud adapter. Production code never reads
+// these legacy keys; the gate's repository contract is tested separately.
+vi.mock('./auth/SupabaseAuthGate.jsx', () => ({
+  SupabaseAuthGate: ({ children }) => {
+    const key = 'nepopadis.v2.user.ui-test-profile.state'
+    const raw = localStorage.getItem(key)
+    const gameState = raw ? JSON.parse(raw) : null
+    if (!gameState) return null
+    const record = {
+      user_id: 'ui-test-profile',
+      display_name: 'Тестовый профиль',
+      state_version: 1,
+      revision: 0,
+      game_state: gameState,
+    }
+    return children({
+      user: { id: 'ui-test-profile', email: 'test@example.test' },
+      record,
+      persistState: (next) => localStorage.setItem(key, JSON.stringify(next)),
+      onSignOut: () => {},
+      restoreToken: 0,
+    })
+  },
+}))
 
 const profile = { id: 'ui-test-profile', name: 'Тестовый профиль', usernameKey: 'тестовый профиль' }
 
@@ -20,11 +46,16 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  window.history.replaceState({}, '', '/')
   localStorage.clear()
 })
 
 function savedState() {
   return JSON.parse(localStorage.getItem(profileStateKey(profile.id)))
+}
+
+async function enterLocalMode() {
+  await screen.findByRole('button', { name: /начать раунд|продолжить раунд/i })
 }
 
 async function resumeRound(user) {
@@ -37,6 +68,7 @@ async function resumeRound(user) {
 
 async function startScenario(user) {
   render(<App />)
+  await enterLocalMode()
   await user.click(screen.getByRole('button', { name: /начать раунд/i }))
   const state = savedState()
   const entry = state.activeSession.items[state.activeSession.index]
@@ -68,9 +100,25 @@ async function chooseActionAndFlags(user, scenario) {
 }
 
 describe('игровой интерфейс и восстановление раунда', () => {
+  it('проходит гостевую ссылку без Auth и хранит её отдельно от личной записи', async () => {
+    const user = userEvent.setup()
+    const ids = scenarios.slice(0, 5).map((scenario) => scenario.id)
+    const personalBefore = localStorage.getItem(profileStateKey(profile.id))
+    const profilesBefore = localStorage.getItem('nepopadis.v2.profiles')
+    window.history.replaceState({}, '', `/?friend=${ids.join(',')}`)
+
+    render(<App />)
+    expect(screen.getByRole('heading', { name: 'Проверьте, как вы распознаёте мошенничество' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Начать тест' }))
+
+    expect(localStorage.getItem(friendSessionStorageKey(ids))).toBeTruthy()
+    expect(localStorage.getItem(profileStateKey(profile.id))).toBe(personalBefore)
+    expect(localStorage.getItem('nepopadis.v2.profiles')).toBe(profilesBefore)
+  })
   it('открывает создание теста для друга и возвращает на главную без изменения прогресса', async () => {
     const user = userEvent.setup()
     render(<App />)
+    await enterLocalMode()
     const before = localStorage.getItem(profileStateKey(profile.id))
 
     await user.click(screen.getByRole('button', { name: /создать тест для друга/i }))
@@ -94,6 +142,7 @@ describe('игровой интерфейс и восстановление ра
 
     cleanup()
     render(<App />)
+    await enterLocalMode()
     await resumeRound(user)
     const after = savedState()
     const itemAfter = after.activeSession.items[after.activeSession.index]
@@ -113,6 +162,7 @@ describe('игровой интерфейс и восстановление ра
     const before = savedState()
     cleanup()
     render(<App />)
+    await enterLocalMode()
     await resumeRound(user)
 
     expect(screen.getByText(scenario.title)).toBeTruthy()
@@ -139,6 +189,7 @@ describe('игровой интерфейс и восстановление ра
 
     cleanup()
     render(<App />)
+    await enterLocalMode()
     await resumeRound(user)
 
     expect(screen.getByRole('region', { name: 'Результат выбранного действия' })).toBeTruthy()
