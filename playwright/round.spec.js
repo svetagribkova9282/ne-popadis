@@ -54,6 +54,9 @@ async function waitForAccountState(page, { allowDisplayName = true, onState = ()
 
   try {
     await expect.poll(async () => {
+      if (authProbe) {
+        authProbe.formSubmitSeen = await page.evaluate(() => window.__personalSmokeSubmitObserved === true).catch(() => false)
+      }
       latestState = await inspectAccountScreen(page)
       onState(latestState)
       // The form can still be visible on the first poll immediately after
@@ -80,16 +83,20 @@ async function waitForAccountState(page, { allowDisplayName = true, onState = ()
   return latestState
 }
 
-function isPasswordAuthRequest(request) {
+function inspectAuthTokenRequest(request) {
   try {
     const url = new URL(request.url())
-    return url.pathname.endsWith('/auth/v1/token') && url.searchParams.get('grant_type') === 'password'
+    if (request.method() !== 'POST' || !url.pathname.endsWith('/auth/v1/token')) return null
+    const grantType = url.searchParams.get('grant_type')
+    return { grantType: grantType === 'password' ? 'password' : 'other' }
   } catch {
-    return false
+    return null
   }
 }
 
 function describeAuthProbe(probe) {
+  if (probe && !probe.formSubmitSeen) return 'HTML-событие отправки формы не наблюдалось; проверьте браузерную валидацию и отправку кнопки.'
+  if (probe?.tokenEndpointSeen && !probe.requestSeen) return 'POST на endpoint Supabase Auth обнаружен, но параметр grant_type=password отсутствует или отличается.'
   if (!probe?.requestSeen) return 'Запрос входа к Supabase Auth не наблюдался.'
   if (probe.requestFailed) return `Запрос входа завершился сетевой ошибкой: ${probe.requestFailed}.`
   if (probe.responseStatus === null) return 'Запрос входа наблюдался, но HTTP-ответ не получен.'
@@ -116,10 +123,20 @@ async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors
     pageErrors: runtimeErrors.map(redactDiagnosticText),
     authRequest: {
       observed: authProbe.requestSeen,
+      tokenEndpointObserved: authProbe.tokenEndpointSeen,
+      grantType: authProbe.grantType,
+      pageObserved: authProbe.pageRequestSeen,
+      contextObserved: authProbe.contextRequestSeen,
       responseStatus: authProbe.responseStatus,
       responseOk: authProbe.responseOk,
       networkFailure: authProbe.requestFailed,
     },
+    form: {
+      submitEventObserved: authProbe.formSubmitSeen,
+      emailValid: authProbe.emailValid,
+      passwordValid: authProbe.passwordValid,
+    },
+    failedScriptResources: authProbe.failedScriptResources,
   }
 
   for (const selector of ['#auth-email', '#auth-password', '#auth-password-confirmation', '#game-display-name']) {
@@ -177,19 +194,61 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
   test.setTimeout(180_000)
 
   const runtimeErrors = []
-  const authProbe = { requestSeen: false, responseStatus: null, responseOk: null, requestFailed: null }
+  const authProbe = {
+    requestSeen: false,
+    pageRequestSeen: false,
+    contextRequestSeen: false,
+    tokenEndpointSeen: false,
+    grantType: null,
+    responseStatus: null,
+    responseOk: null,
+    requestFailed: null,
+    formSubmitSeen: false,
+    emailValid: null,
+    passwordValid: null,
+    failedScriptResources: [],
+  }
   page.on('pageerror', (error) => runtimeErrors.push(error.message))
   page.on('request', (request) => {
-    if (isPasswordAuthRequest(request)) authProbe.requestSeen = true
+    const authRequest = inspectAuthTokenRequest(request)
+    if (authRequest) {
+      authProbe.tokenEndpointSeen = true
+      authProbe.grantType = authRequest.grantType
+    }
+    if (authRequest?.grantType === 'password') {
+      authProbe.requestSeen = true
+      authProbe.pageRequestSeen = true
+    }
   })
-  page.on('response', (response) => {
-    if (!isPasswordAuthRequest(response.request())) return
+  page.context().on('request', (request) => {
+    const authRequest = inspectAuthTokenRequest(request)
+    if (authRequest) {
+      authProbe.tokenEndpointSeen = true
+      authProbe.grantType = authRequest.grantType
+    }
+    if (authRequest?.grantType === 'password') {
+      authProbe.requestSeen = true
+      authProbe.contextRequestSeen = true
+    }
+  })
+  page.context().on('response', (response) => {
+    if (inspectAuthTokenRequest(response.request())?.grantType !== 'password') return
     authProbe.responseStatus = response.status()
     authProbe.responseOk = response.ok()
   })
-  page.on('requestfailed', (request) => {
-    if (!isPasswordAuthRequest(request)) return
-    authProbe.requestFailed = redactDiagnosticText(request.failure()?.errorText || 'причина не указана')
+  page.context().on('requestfailed', (request) => {
+    const authRequest = inspectAuthTokenRequest(request)
+    if (authRequest?.grantType === 'password') {
+      authProbe.requestFailed = redactDiagnosticText(request.failure()?.errorText || 'причина не указана')
+    }
+    if (request.resourceType() === 'script') {
+      authProbe.failedScriptResources.push({ type: 'script', failure: redactDiagnosticText(request.failure()?.errorText || 'загрузка не завершена') })
+    }
+  })
+  page.context().on('response', (response) => {
+    if (response.request().resourceType() === 'script' && response.status() >= 400) {
+      authProbe.failedScriptResources.push({ type: 'script', status: response.status() })
+    }
   })
   let stage = 'opening application'
   let observedAccountState = 'not observed'
@@ -205,9 +264,34 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     await expect(passwordInput).toHaveAttribute('type', 'password')
     await emailInput.fill(email)
     await passwordInput.fill(password)
+    const validity = await page.locator('.auth-shell .auth-form').evaluate((form) => ({
+      email: form.querySelector('#auth-email')?.validity.valid ?? false,
+      password: form.querySelector('#auth-password')?.validity.valid ?? false,
+    }))
+    authProbe.emailValid = validity.email
+    authProbe.passwordValid = validity.password
+    await expect(emailInput).toBeValid()
+    await expect(passwordInput).toBeValid()
+    await page.locator('.auth-shell .auth-form').evaluate((form) => {
+      window.__personalSmokeSubmitObserved = false
+      form.addEventListener('submit', () => {
+        window.__personalSmokeSubmitObserved = true
+      }, { capture: true })
+    })
     await expect(submitButton).toBeEnabled()
     stage = 'submitting sign-in form'
     await submitButton.click()
+
+    stage = 'waiting for browser form submission'
+    try {
+      await expect.poll(
+        () => page.evaluate(() => window.__personalSmokeSubmitObserved === true),
+        { timeout: 5_000 },
+      ).toBe(true)
+      authProbe.formSubmitSeen = true
+    } catch {
+      throw new Error(`Кнопка «Войти» была нажата, но событие отправки формы не произошло. Проверьте HTML-валидацию (email valid: ${authProbe.emailValid}, password valid: ${authProbe.passwordValid}) и обработчик формы.`)
+    }
 
     stage = 'waiting for Auth and account data'
     const accountState = await waitForAccountState(page, {
