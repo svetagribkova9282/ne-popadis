@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "update:stats": "node scripts/update-stats.mjs",
+    "collect:fraud-news:tass": "node scripts/fraud-news/tass.mjs",
     "test": "vitest run",
     "test:smoke": "playwright test",
     "validate:scenarios": "node scripts/validate-scenarios.mjs"
