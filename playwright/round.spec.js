@@ -14,24 +14,59 @@ function redactDiagnosticText(value) {
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted token]')
 }
 
-async function waitForPostLoginState(page) {
-  const state = page.locator('#game-display-name, .home-shell, .summary-shell, .auth-error, [role="alert"]')
-  await expect(state.first()).toBeVisible({ timeout: 45_000 })
+async function inspectAccountScreen(page) {
+  const isVisible = async (selector) => page.locator(selector).first().isVisible().catch(() => false)
+  const visibleText = async (selector) => {
+    if (!(await isVisible(selector))) return ''
+    return redactDiagnosticText((await page.locator(selector).first().innerText().catch(() => '')).trim())
+  }
 
-  await throwOnVisibleAppError(page, 'Вход или загрузка игрового состояния')
+  const error = await visibleText('.auth-error:visible, [role="alert"]:visible')
+  if (error) return { kind: 'error', message: error }
+
+  const notice = await visibleText('.auth-status:visible')
+  if (notice) return { kind: 'notice', message: notice }
+
+  if (await isVisible('.home-shell')) {
+    const activeRound = await page.getByRole('button', { name: 'Продолжить раунд', exact: true }).count()
+    return { kind: 'home', detail: activeRound ? 'active-round-available' : 'no-active-round' }
+  }
+  if (await isVisible('.summary-shell')) return { kind: 'summary' }
+  if (await isVisible('.scenario-shell')) return { kind: 'scenario' }
+  if (await isVisible('.review-shell')) return { kind: 'review' }
+  if (await isVisible('#game-display-name')) return { kind: 'needs-display-name' }
+
+  const loadingMessage = await visibleText('.auth-shell [role="status"]:visible')
+  if (loadingMessage) return { kind: 'loading', message: loadingMessage }
+
+  if (await isVisible('.auth-shell .auth-form')) {
+    const buttonText = (await page.locator('.auth-shell .auth-form button[type="submit"]').innerText().catch(() => '')).trim()
+    return { kind: buttonText.includes('Подождите') ? 'auth-pending' : 'auth-form', message: buttonText }
+  }
+
+  const mainClass = await page.locator('main').first().getAttribute('class').catch(() => '')
+  return { kind: 'unrecognized', detail: mainClass || 'no-main-screen' }
 }
 
-async function waitForGameScreen(page) {
-  const state = page.locator('.home-shell, .summary-shell, .auth-error, [role="alert"]')
-  await expect(state.first()).toBeVisible({ timeout: 45_000 })
-  await throwOnVisibleAppError(page, 'Создание или загрузка игрового состояния')
-}
+async function waitForAccountState(page, { allowDisplayName = true, onState = () => {} } = {}) {
+  const successfulStates = ['home', 'summary', 'scenario', 'review', ...(allowDisplayName ? ['needs-display-name'] : [])]
+  const terminalStates = [...successfulStates, 'error', 'notice', 'auth-form']
+  const terminalPattern = new RegExp(`^(?:${terminalStates.join('|')})$`)
+  let latestState = { kind: 'not-observed' }
 
-async function throwOnVisibleAppError(page, context) {
-  const visibleError = page.locator('.auth-error:visible, [role="alert"]:visible').first()
-  if (!(await visibleError.count())) return
-  const message = redactDiagnosticText((await visibleError.innerText()).trim())
-  throw new Error(`${context} завершились ошибкой: ${message}`)
+  await expect.poll(async () => {
+    latestState = await inspectAccountScreen(page)
+    onState(latestState)
+    return latestState.kind
+  }, { timeout: 45_000 }).toMatch(terminalPattern)
+
+  if (latestState.kind === 'error') throw new Error(`Вход или загрузка игрового состояния завершились ошибкой: ${latestState.message}`)
+  if (latestState.kind === 'notice') throw new Error(`После входа показано сообщение вместо игры: ${latestState.message}`)
+  if (latestState.kind === 'auth-form') {
+    throw new Error(`После отправки формы остался экран входа без сообщения об ошибке (кнопка: ${latestState.message || 'не определена'}).`)
+  }
+
+  return latestState
 }
 
 async function waitForSaveConfirmation(page) {
@@ -111,6 +146,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
   const runtimeErrors = []
   page.on('pageerror', (error) => runtimeErrors.push(error.message))
   let stage = 'opening application'
+  let observedAccountState = 'not observed'
 
   try {
     stage = 'waiting for sign-in screen'
@@ -121,19 +157,30 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     stage = 'submitting sign-in form'
     await page.getByRole('button', { name: 'Войти', exact: true }).click()
 
-    stage = 'waiting for account data or a visible application error'
-    await waitForPostLoginState(page)
+    stage = 'waiting for Auth and account data'
+    const accountState = await waitForAccountState(page, {
+      onState: (state) => {
+        observedAccountState = JSON.stringify(state)
+        stage = `waiting after sign-in: ${observedAccountState}`
+      },
+    })
     const displayNameInput = page.getByLabel('Имя профиля')
-    if (await displayNameInput.isVisible()) {
+    if (accountState.kind === 'needs-display-name') {
       stage = 'creating initial game record'
       await displayNameInput.fill('Playwright E2E')
       await page.getByRole('button', { name: 'Продолжить', exact: true }).click()
-      stage = 'waiting for initial game record'
-      await waitForGameScreen(page)
+      stage = 'waiting for initial game record confirmation'
+      await waitForAccountState(page, {
+        allowDisplayName: false,
+        onState: (state) => {
+          observedAccountState = JSON.stringify(state)
+          stage = `waiting after initial record submission: ${observedAccountState}`
+        },
+      })
     }
 
     stage = 'waiting for authenticated game screen'
-    await expect(page.locator('.home-shell, .summary-shell')).toHaveCount(1, { timeout: 45_000 })
+    await expect(page.locator('.home-shell, .summary-shell, .scenario-shell, .review-shell')).toHaveCount(1, { timeout: 45_000 })
     expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('nepopadis.v2.')))).toEqual([])
 
     let reloadVerified = false
@@ -220,7 +267,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     expect(reloadVerified).toBe(true)
     expect(runtimeErrors).toEqual([])
   } catch (error) {
-    await attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors)
+    await attachSafeFailureDiagnostics(page, testInfo, `${stage}; observed=${observedAccountState}`, runtimeErrors)
     throw error
   }
 })
