@@ -48,7 +48,7 @@ async function inspectAccountScreen(page) {
   return { kind: 'unrecognized', detail: mainClass || 'no-main-screen' }
 }
 
-async function waitForAccountState(page, { allowDisplayName = true, onState = () => {} } = {}) {
+async function waitForAccountState(page, { allowDisplayName = true, onState = () => {}, authProbe } = {}) {
   const successfulStates = ['home', 'summary', 'scenario', 'review', ...(allowDisplayName ? ['needs-display-name'] : [])]
   let latestState = { kind: 'not-observed' }
 
@@ -66,15 +66,34 @@ async function waitForAccountState(page, { allowDisplayName = true, onState = ()
     }, { timeout: 45_000 }).toMatch(/^(success|error)$/)
   } catch {
     if (latestState.kind === 'auth-form' || latestState.kind === 'auth-pending') {
-      throw new Error(`Вход не завершился за отведённое время: форма авторизации осталась на экране без сообщения об ошибке (состояние: ${latestState.kind}, кнопка: ${latestState.message || 'не определена'}).`)
+      throw new Error(`Вход не завершился за отведённое время: форма авторизации осталась на экране без сообщения об ошибке (состояние: ${latestState.kind}, кнопка: ${latestState.message || 'не определена'}). ${describeAuthProbe(authProbe)}`)
     }
     throw new Error(`Не удалось дождаться подтверждённого входа или ошибки Auth за отведённое время (последнее состояние: ${JSON.stringify(latestState)}).`)
   }
 
-  if (latestState.kind === 'error') throw new Error(`Вход или загрузка игрового состояния завершились ошибкой: ${latestState.message}`)
+  if (latestState.kind === 'error') {
+    const authDetails = authProbe ? ` ${describeAuthProbe(authProbe)}` : ''
+    throw new Error(`Вход или загрузка игрового состояния завершились ошибкой: ${latestState.message}.${authDetails}`)
+  }
   if (latestState.kind === 'notice') throw new Error(`После входа показано сообщение вместо игры: ${latestState.message}`)
 
   return latestState
+}
+
+function isPasswordAuthRequest(request) {
+  try {
+    const url = new URL(request.url())
+    return url.pathname.endsWith('/auth/v1/token') && url.searchParams.get('grant_type') === 'password'
+  } catch {
+    return false
+  }
+}
+
+function describeAuthProbe(probe) {
+  if (!probe?.requestSeen) return 'Запрос входа к Supabase Auth не наблюдался.'
+  if (probe.requestFailed) return `Запрос входа завершился сетевой ошибкой: ${probe.requestFailed}.`
+  if (probe.responseStatus === null) return 'Запрос входа наблюдался, но HTTP-ответ не получен.'
+  return `Запрос входа получил HTTP ${probe.responseStatus}${probe.responseOk ? ' (успешный ответ)' : ' (ошибка ответа)'}, но экран не перешёл в ожидаемое состояние.`
 }
 
 async function waitForSaveConfirmation(page) {
@@ -84,7 +103,7 @@ async function waitForSaveConfirmation(page) {
   await throwOnVisibleAppError(page, 'Сохранение игрового прогресса')
 }
 
-async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors) {
+async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors, authProbe) {
   const feedback = await page.locator('.auth-error, [role="alert"], [role="status"]').allInnerTexts().catch(() => [])
   const headings = await page.locator('main h1, main h2').allInnerTexts().catch(() => [])
   const shellClass = await page.locator('main').first().getAttribute('class').catch(() => null)
@@ -95,6 +114,12 @@ async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors
     headings: headings.map(redactDiagnosticText),
     messages: feedback.map(redactDiagnosticText),
     pageErrors: runtimeErrors.map(redactDiagnosticText),
+    authRequest: {
+      observed: authProbe.requestSeen,
+      responseStatus: authProbe.responseStatus,
+      responseOk: authProbe.responseOk,
+      networkFailure: authProbe.requestFailed,
+    },
   }
 
   for (const selector of ['#auth-email', '#auth-password', '#auth-password-confirmation', '#game-display-name']) {
@@ -152,7 +177,20 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
   test.setTimeout(180_000)
 
   const runtimeErrors = []
+  const authProbe = { requestSeen: false, responseStatus: null, responseOk: null, requestFailed: null }
   page.on('pageerror', (error) => runtimeErrors.push(error.message))
+  page.on('request', (request) => {
+    if (isPasswordAuthRequest(request)) authProbe.requestSeen = true
+  })
+  page.on('response', (response) => {
+    if (!isPasswordAuthRequest(response.request())) return
+    authProbe.responseStatus = response.status()
+    authProbe.responseOk = response.ok()
+  })
+  page.on('requestfailed', (request) => {
+    if (!isPasswordAuthRequest(request)) return
+    authProbe.requestFailed = redactDiagnosticText(request.failure()?.errorText || 'причина не указана')
+  })
   let stage = 'opening application'
   let observedAccountState = 'not observed'
 
@@ -160,13 +198,20 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     stage = 'waiting for sign-in screen'
     await page.goto('./')
     await expect(page.getByRole('heading', { name: 'Войти', exact: true })).toBeVisible()
-    await page.getByLabel('Email').fill(email)
-    await page.getByLabel('Пароль').fill(password)
+    const emailInput = page.getByLabel('Email')
+    const passwordInput = page.getByLabel('Пароль')
+    const submitButton = page.getByRole('button', { name: 'Войти', exact: true })
+    await expect(emailInput).toHaveAttribute('type', 'email')
+    await expect(passwordInput).toHaveAttribute('type', 'password')
+    await emailInput.fill(email)
+    await passwordInput.fill(password)
+    await expect(submitButton).toBeEnabled()
     stage = 'submitting sign-in form'
-    await page.getByRole('button', { name: 'Войти', exact: true }).click()
+    await submitButton.click()
 
     stage = 'waiting for Auth and account data'
     const accountState = await waitForAccountState(page, {
+      authProbe,
       onState: (state) => {
         observedAccountState = JSON.stringify(state)
         stage = `waiting after sign-in: ${observedAccountState}`
@@ -275,7 +320,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
     expect(reloadVerified).toBe(true)
     expect(runtimeErrors).toEqual([])
   } catch (error) {
-    await attachSafeFailureDiagnostics(page, testInfo, `${stage}; observed=${observedAccountState}`, runtimeErrors)
+    await attachSafeFailureDiagnostics(page, testInfo, `${stage}; observed=${observedAccountState}`, runtimeErrors, authProbe)
     throw error
   }
 })
