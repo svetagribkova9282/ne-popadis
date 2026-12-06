@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 import scenarios from '../src/data/scenarios.json' with { type: 'json' }
+import { classifyAccountScreen } from './account-screen.js'
 
 const email = process.env.E2E_SUPABASE_EMAIL
 const password = process.env.E2E_SUPABASE_PASSWORD
@@ -47,31 +48,39 @@ async function inspectAccountScreen(page) {
     return redactDiagnosticText((await page.locator(selector).first().innerText().catch(() => '')).trim())
   }
 
-  const error = await visibleText('.auth-error:visible, [role="alert"]:visible')
-  if (error) return { kind: 'error', message: error }
-
-  const notice = await visibleText('.auth-status:visible')
-  if (notice) return { kind: 'notice', message: notice }
-
-  if (await isVisible('.home-shell')) {
-    const activeRound = await page.getByRole('button', { name: 'Продолжить раунд', exact: true }).count()
-    return { kind: 'home', detail: activeRound ? 'active-round-available' : 'no-active-round' }
-  }
-  if (await isVisible('.summary-shell')) return { kind: 'summary' }
-  if (await isVisible('.scenario-shell')) return { kind: 'scenario' }
-  if (await isVisible('.review-shell')) return { kind: 'review' }
-  if (await isVisible('#game-display-name')) return { kind: 'needs-display-name' }
-
-  const loadingMessage = await visibleText('.auth-shell [role="status"]:visible')
-  if (loadingMessage) return { kind: 'loading', message: loadingMessage }
-
-  if (await isVisible('.auth-shell .auth-form')) {
-    const buttonText = (await page.locator('.auth-shell .auth-form button[type="submit"]').innerText().catch(() => '')).trim()
-    return { kind: buttonText.includes('Подождите') ? 'auth-pending' : 'auth-form', message: buttonText }
-  }
-
   const mainClass = await page.locator('main').first().getAttribute('class').catch(() => '')
-  return { kind: 'unrecognized', detail: mainClass || 'no-main-screen' }
+  const authError = await visibleText('.auth-shell .auth-error:visible')
+  const saveError = await visibleText('.game-sync-banner[role="alert"]:visible')
+  const home = await isVisible('.home-shell')
+  const activeRound = home && await page.locator('.home-shell')
+    .getByRole('button', { name: 'Продолжить раунд', exact: true })
+    .isVisible().catch(() => false)
+  const summary = await isVisible('.summary-shell')
+  const scenario = await isVisible('.scenario-shell')
+  const review = await isVisible('.review-shell')
+  const needsDisplayName = await isVisible('#game-display-name')
+  const authLoading = await visibleText('.auth-shell [role="status"]:visible')
+  const authNotice = await visibleText('.auth-shell .auth-status:visible')
+  const authForm = await isVisible('.auth-shell .auth-form')
+  const submitLabel = authForm
+    ? (await page.locator('.auth-shell .auth-form button[type="submit"]').innerText().catch(() => '')).trim()
+    : ''
+
+  return classifyAccountScreen({
+    authError,
+    saveError,
+    home,
+    activeRound,
+    summary,
+    scenario,
+    review,
+    needsDisplayName,
+    authLoading,
+    authNotice,
+    authForm,
+    submitLabel,
+    unknownScreen: mainClass || 'no-main-screen',
+  })
 }
 
 async function waitForAccountState(page, { allowDisplayName = true, onState = () => {}, authProbe } = {}) {
@@ -104,8 +113,6 @@ async function waitForAccountState(page, { allowDisplayName = true, onState = ()
     const authDetails = authProbe ? ` ${describeAuthProbe(authProbe)}` : ''
     throw new Error(`Вход или загрузка игрового состояния завершились ошибкой: ${latestState.message}.${authDetails}`)
   }
-  if (latestState.kind === 'notice') throw new Error(`После входа показано сообщение вместо игры: ${latestState.message}`)
-
   return latestState
 }
 
@@ -145,7 +152,9 @@ async function waitForSaveConfirmation(page) {
 }
 
 async function attachSafeFailureDiagnostics(page, testInfo, stage, runtimeErrors, authProbe) {
-  const feedback = await page.locator('.auth-error, [role="alert"], [role="status"]').allInnerTexts().catch(() => [])
+  const feedback = await page.locator(
+    '.auth-shell .auth-error, .auth-shell .auth-status, .game-sync-banner[role="alert"], .game-sync-banner[role="status"]',
+  ).allInnerTexts().catch(() => [])
   const headings = await page.locator('main h1, main h2').allInnerTexts().catch(() => [])
   const shellClass = await page.locator('main').first().getAttribute('class').catch(() => null)
   const diagnostics = {
@@ -223,6 +232,7 @@ async function verifyReloadedReview(page, scenarioTitle) {
     return { key: key.normalize('NFC').replace(/\s+/g, ' ').trim(), status }
   }))
   expect(beforeReloadFlags.length, 'Разбор должен показывать статусы отмеченных или пропущенных фрагментов.').toBeGreaterThan(0)
+  expect(beforeReloadFlags.some(({ status }) => status === 'flag-found'), 'Перед проверкой smoke должен отметить хотя бы один подозрительный фрагмент.').toBe(true)
 
   await page.reload()
   await expect(page.getByRole('button', { name: 'Продолжить раунд', exact: true })).toBeVisible()
@@ -429,7 +439,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
           await waitForSaveConfirmation(page)
         }
 
-        if (!reloadVerified) {
+        if (!reloadVerified && !alreadyReviewed) {
           stage = 'reloading and restoring a checked result'
           await verifyReloadedReview(page, title)
           reloadVerified = true
@@ -444,8 +454,10 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
       await expect(page.locator('.summary-shell')).toBeVisible()
       if (/^100(?:\s|$)/.test((await page.locator('.summary-card .score').innerText()).trim())) {
         await expect(page.getByText('5 правильных ответов из 5', { exact: true })).toBeVisible()
-        perfectRoundCompleted = true
-        break
+        if (reloadVerified) {
+          perfectRoundCompleted = true
+          break
+        }
       }
     }
 
