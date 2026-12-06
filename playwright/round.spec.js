@@ -213,13 +213,33 @@ async function startOrResumeRound(page) {
   if (await startButton.count()) await startButton.click()
 }
 
-async function verifyReloadedReview(page, scenarioTitle, resultText) {
+async function verifyReloadedReview(page, scenarioTitle) {
+  const flagSelector = '.review-message-block [data-review-segment-id], .review-message-block .review-visual-cue'
+  const beforeReloadFlags = await page.locator(flagSelector).evaluateAll((elements) => elements.map((element) => {
+    const status = ['flag-found', 'flag-missed', 'flag-wrong'].find((name) => element.classList.contains(name)) ?? 'unclassified'
+    const key = element.getAttribute('data-review-segment-id')
+      ?? element.getAttribute('aria-label')
+      ?? element.textContent
+    return { key: key.normalize('NFC').replace(/\s+/g, ' ').trim(), status }
+  }))
+  expect(beforeReloadFlags.length, 'Разбор должен показывать статусы отмеченных или пропущенных фрагментов.').toBeGreaterThan(0)
+
   await page.reload()
   await expect(page.getByRole('button', { name: 'Продолжить раунд', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Продолжить раунд', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Результат выбранного действия' })).toBeVisible()
+  const resultRegion = page.getByRole('region', { name: 'Результат выбранного действия' })
+  await expect(resultRegion).toBeVisible()
   await expect(currentScenarioTitle(page)).toHaveText(scenarioTitle)
-  await expect(page.getByRole('region', { name: 'Результат выбранного действия' })).toHaveText(resultText)
+  await expect(resultRegion.getByText('Безопасный выбор', { exact: true })).toBeVisible()
+  await expect(resultRegion.getByRole('heading', { name: '+20 очков', exact: true })).toBeVisible()
+  const afterReloadFlags = await page.locator(flagSelector).evaluateAll((elements) => elements.map((element) => {
+    const status = ['flag-found', 'flag-missed', 'flag-wrong'].find((name) => element.classList.contains(name)) ?? 'unclassified'
+    const key = element.getAttribute('data-review-segment-id')
+      ?? element.getAttribute('aria-label')
+      ?? element.textContent
+    return { key: key.normalize('NFC').replace(/\s+/g, ' ').trim(), status }
+  }))
+  expect(afterReloadFlags).toEqual(beforeReloadFlags)
   await expect(page.getByRole('button', { name: 'Проверить', exact: true })).toHaveCount(0)
 }
 
@@ -411,8 +431,7 @@ test('a dedicated Supabase account can complete and restore a full five-situatio
 
         if (!reloadVerified) {
           stage = 'reloading and restoring a checked result'
-          const resultText = await resultRegion.innerText()
-          await verifyReloadedReview(page, title, resultText)
+          await verifyReloadedReview(page, title)
           reloadVerified = true
         }
 
