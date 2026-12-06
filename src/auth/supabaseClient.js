@@ -38,6 +38,33 @@ function getConfigurationError() {
 
 export const supabaseConfigError = getConfigurationError()
 
+const earlyRecoverySessions = new WeakMap()
+const observedClients = new WeakSet()
+
+export function registerEarlyRecoveryObserver(client) {
+  if (!client || observedClients.has(client)) return
+  observedClients.add(client)
+  client.auth.onAuthStateChange((event, session) => {
+    if (event === 'PASSWORD_RECOVERY' && session?.user?.id) {
+      earlyRecoverySessions.set(client, session)
+    } else if (event === 'SIGNED_OUT') {
+      earlyRecoverySessions.delete(client)
+    }
+  })
+}
+
+export function createClientWithRecoveryObserver(createClient, ...args) {
+  const client = createClient(...args)
+  registerEarlyRecoveryObserver(client)
+  return client
+}
+
+export function consumeEarlyRecoverySession(client) {
+  const session = earlyRecoverySessions.get(client) ?? null
+  earlyRecoverySessions.delete(client)
+  return session
+}
+
 export function createRetryableClientLoader(loadClient) {
   let clientPromise
   return function load() {
@@ -54,13 +81,18 @@ export function createRetryableClientLoader(loadClient) {
 }
 
 const loadSupabaseClient = createRetryableClientLoader(() =>
-  import('@supabase/supabase-js').then(({ createClient }) => createClient(supabaseUrl, supabasePublishableKey, {
-    auth: {
-      autoRefreshToken: true,
-      detectSessionInUrl: true,
-      persistSession: true,
+  import('@supabase/supabase-js').then(({ createClient }) => createClientWithRecoveryObserver(
+    createClient,
+    supabaseUrl,
+    supabasePublishableKey,
+    {
+      auth: {
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+        persistSession: true,
+      },
     },
-  })),
+  )),
 )
 
 export function getSupabaseClient() {

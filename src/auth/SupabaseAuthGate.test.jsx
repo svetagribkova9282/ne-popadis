@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { getFriendlyAuthError, SupabaseAuthGate } from './SupabaseAuthGate.jsx'
+import { registerEarlyRecoveryObserver } from './supabaseClient.js'
 import { createInitialState } from '../game/game.js'
 
 const session = { access_token: 'test-access-token', refresh_token: 'test-refresh-token', user: { id: 'auth-user-1', email: 'player@example.test', user_metadata: { display_name: 'Игрок 1' } } }
@@ -21,30 +22,32 @@ function rowFor(user = session.user, name = user.user_metadata?.display_name || 
 }
 
 function createMockClient(initialSession = null, options = {}) {
-  let authListener
+  const authListeners = new Set()
   let storedRow = options.row ?? null
   let insertPayload = null
   const auth = {
     getSession: vi.fn(async () => ({ data: { session: initialSession }, error: null })),
     onAuthStateChange: vi.fn((listener) => {
-      authListener = listener
-      return { data: { subscription: { unsubscribe: vi.fn() } } }
+      authListeners.add(listener)
+      return { data: { subscription: { unsubscribe: vi.fn(() => authListeners.delete(listener)) } } }
     }),
     signUp: vi.fn(async () => ({ data: { user: session.user, session: null }, error: null })),
     signInWithPassword: vi.fn(async () => {
-      authListener('SIGNED_IN', session)
+      for (const listener of authListeners) listener('SIGNED_IN', session)
       return { data: { user: session.user, session }, error: null }
     }),
     signOut: vi.fn(async () => {
-      authListener('SIGNED_OUT', null)
+      for (const listener of authListeners) listener('SIGNED_OUT', null)
       return { error: null }
     }),
     resetPasswordForEmail: vi.fn(async () => ({ data: {}, error: null })),
     updateUser: vi.fn(async () => {
-      authListener('USER_UPDATED', session)
+      for (const listener of authListeners) listener('USER_UPDATED', session)
       return { data: { user: session.user }, error: null }
     }),
-    emit(event, nextSession) { authListener(event, nextSession) },
+    emit(event, nextSession) {
+      for (const listener of authListeners) listener(event, nextSession)
+    },
   }
   const client = {
     auth,
@@ -317,6 +320,39 @@ describe('Supabase authentication and server game storage', () => {
     expect(sessionStorage.getItem('nepopadis.auth.password-recovery.v1')).toBe('complete')
   })
 
+  it('opens recovery in a clean browser when the SDK event arrives before the gate subscribes', async () => {
+    const client = createMockClient()
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-callback-token&type=recovery')
+    registerEarlyRecoveryObserver(client)
+
+    // Supabase consumes the URL callback and emits PASSWORD_RECOVERY before
+    // React has mounted its screen-level listener.
+    client.auth.emit('PASSWORD_RECOVERY', session)
+    setAuthUrl('/ne-popadis/?auth=recovery')
+    renderGate(client)
+
+    expect(await screen.findByLabelText('Новый пароль')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Войти' })).toBeNull()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+    expect(window.location.search).toBe('')
+  })
+
+  it('keeps recovery pending through INITIAL_SESSION and accepts the later PASSWORD_RECOVERY event', async () => {
+    const client = createMockClient()
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-callback-token&type=recovery')
+    renderGate(client)
+
+    client.auth.emit('INITIAL_SESSION', null)
+    // Let getSession finish and the callback URL be cleaned before the SDK's
+    // deferred recovery notification arrives.
+    expect(await screen.findByRole('heading', { name: 'Ссылка не действует' })).toBeTruthy()
+    client.auth.emit('PASSWORD_RECOVERY', session)
+
+    expect(await screen.findByLabelText('Новый пароль')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Войти' })).toBeNull()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
   it('rejects mismatching recovery passwords without calling Supabase', async () => {
     const user = userEvent.setup()
     const client = createMockClient(session)
@@ -393,6 +429,16 @@ describe('Supabase authentication and server game storage', () => {
     expect(screen.queryByRole('heading', { name: 'Войти' })).toBeNull()
     expect(screen.queryByTestId('personal-game')).toBeNull()
     expect(window.location.search).toBe('')
+  })
+
+  it('shows callback errors even when the redirect omitted the recovery marker', async () => {
+    const client = createMockClient()
+    setAuthUrl('/ne-popadis/#error=access_denied&error_code=otp_expired')
+    renderGate(client)
+
+    expect(await screen.findByRole('heading', { name: 'Ссылка не действует' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Войти' })).toBeNull()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
   })
 
   it('accepts a legacy implicit recovery callback without the new query marker', async () => {

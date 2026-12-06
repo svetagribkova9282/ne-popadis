@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createRetryableClientLoader, isSupabaseSecretKey } from './supabaseClient.js'
+import {
+  consumeEarlyRecoverySession,
+  createClientWithRecoveryObserver,
+  createRetryableClientLoader,
+  isSupabaseSecretKey,
+} from './supabaseClient.js'
 
 describe('Supabase browser key guard', () => {
   it('rejects new secret and service-role key formats', () => {
@@ -27,5 +32,32 @@ describe('Supabase browser key guard', () => {
     await expect(load()).rejects.toThrow('Load failed')
     await expect(load()).resolves.toBe(client)
     expect(loadClient).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('early Supabase recovery event observation', () => {
+  it('subscribes synchronously after client creation and buffers only recovery sessions', () => {
+    const listeners = new Set()
+    const client = {
+      auth: {
+        onAuthStateChange: vi.fn((listener) => {
+          listeners.add(listener)
+          return { data: { subscription: { unsubscribe: vi.fn() } } }
+        }),
+      },
+    }
+    const createClient = vi.fn(() => client)
+
+    expect(createClientWithRecoveryObserver(createClient, 'project-url', 'publishable-key')).toBe(client)
+    expect(createClient).toHaveBeenCalledOnce()
+    expect(client.auth.onAuthStateChange).toHaveBeenCalledOnce()
+
+    for (const listener of listeners) listener('INITIAL_SESSION', null)
+    expect(consumeEarlyRecoverySession(client)).toBeNull()
+
+    const recoverySession = { user: { id: 'user-id' } }
+    for (const listener of listeners) listener('PASSWORD_RECOVERY', recoverySession)
+    expect(consumeEarlyRecoverySession(client)).toBe(recoverySession)
+    expect(consumeEarlyRecoverySession(client)).toBeNull()
   })
 })

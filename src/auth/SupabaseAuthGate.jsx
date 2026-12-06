@@ -3,7 +3,7 @@ import { Alert } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import fraudMark from '../assets/fraud-mark.svg'
-import { getSupabaseClient, supabaseConfigError } from './supabaseClient.js'
+import { consumeEarlyRecoverySession, getSupabaseClient, supabaseConfigError } from './supabaseClient.js'
 import {
   clearRecoveryMarker,
   cleanRecoveryCallbackUrl,
@@ -32,7 +32,8 @@ function cleanAuthCallbackUrl() {
 
 function initialRecoveryState() {
   const callback = inspectRecoveryCallback(window.location.href)
-  if (callback.isRecoveryIntent) return callback.hasError ? 'invalid' : 'pending'
+  if (callback.hasError) return 'invalid'
+  if (callback.isRecoveryIntent) return 'pending'
   return readRecoveryMarker()
 }
 
@@ -156,6 +157,7 @@ export function SupabaseAuthGate(props) {
           setAuthError(getRecoveryLinkError())
           changeRecoveryState('invalid')
         }
+        if (nextSession?.user?.id) setAuthError('')
         cleanAuthCallbackUrl()
       } else if (event === 'SIGNED_OUT') {
         changeRecoveryState(null)
@@ -166,6 +168,18 @@ export function SupabaseAuthGate(props) {
         }
       }
     })
+
+    // Supabase starts URL detection when createClient() runs. Its recovery
+    // event can arrive before this React effect subscribes, so the client
+    // loader buffers that one event and hands its in-memory session to us.
+    const earlyRecoverySession = consumeEarlyRecoverySession(client)
+    if (earlyRecoverySession?.user?.id) {
+      authEventSeenRef.current = true
+      setSession(earlyRecoverySession)
+      setAuthError('')
+      changeRecoveryState('ready')
+      cleanAuthCallbackUrl()
+    }
 
     Promise.resolve(client.auth.getSession()).then(({ data, error }) => {
       if (!active) return
