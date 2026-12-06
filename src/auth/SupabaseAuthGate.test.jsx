@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { getFriendlyAuthError, SupabaseAuthGate } from './SupabaseAuthGate.jsx'
 import { createInitialState } from '../game/game.js'
@@ -112,7 +112,12 @@ afterEach(() => {
   cleanup()
   window.history.replaceState({}, '', '/')
   localStorage.clear()
+  sessionStorage.clear()
 })
+
+function setAuthUrl(path) {
+  window.history.replaceState({}, '', path)
+}
 
 describe('Supabase authentication and server game storage', () => {
   it('loads the authenticated row before rendering personal gameplay and creates a missing row at revision zero', async () => {
@@ -289,16 +294,188 @@ describe('Supabase authentication and server game storage', () => {
   it('recovers password through email and opens the recovery callback', async () => {
     const user = userEvent.setup()
     const client = createMockClient()
+    setAuthUrl('/ne-popadis/')
     renderGate(client)
     await screen.findByRole('heading', { name: 'Войти' })
     await user.click(screen.getByRole('button', { name: 'Забыли пароль?' }))
     await user.type(screen.getByLabelText('Email'), 'player@example.test')
     await user.click(screen.getByRole('button', { name: 'Отправить письмо' }))
     expect((await screen.findByRole('status')).textContent).toMatch(/письмо со ссылкой для восстановления/)
+    expect(client.auth.resetPasswordForEmail).toHaveBeenCalledWith('player@example.test', {
+      redirectTo: 'http://localhost:3000/ne-popadis/?auth=recovery',
+    })
+    await user.click(screen.getByRole('button', { name: 'Вернуться ко входу' }))
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
     client.auth.emit('PASSWORD_RECOVERY', session)
     await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
     await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
     await waitFor(() => expect(client.auth.updateUser).toHaveBeenCalledWith({ password: 'New-strong-password-2026' }))
+    expect(await screen.findByRole('heading', { name: 'Пароль обновлён' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/ne-popadis/')
+    expect(window.location.hash).toBe('')
+    expect(sessionStorage.getItem('nepopadis.auth.password-recovery.v1')).toBe('complete')
+  })
+
+  it('rejects mismatching recovery passwords without calling Supabase', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session)
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'A-different-password-2026')
+    await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Пароли не совпадают')
+    expect(client.auth.updateUser).not.toHaveBeenCalled()
+  })
+
+  it('requires a valid minimum password length and prevents duplicate recovery submissions', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session)
+    let finishUpdate
+    client.auth.updateUser.mockImplementation(() => new Promise((resolve) => { finishUpdate = resolve }))
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    const newPassword = await screen.findByLabelText('Новый пароль')
+    await user.type(newPassword, 'short')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'short')
+    expect(newPassword.minLength).toBe(8)
+    fireEvent.submit(newPassword.closest('form'))
+    expect((await screen.findByRole('alert')).textContent).toContain('не менее 8 символов')
+    expect(client.auth.updateUser).not.toHaveBeenCalled()
+    await user.clear(newPassword)
+    await user.clear(screen.getByLabelText('Повторите пароль'))
+    await user.type(newPassword, 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
+    const submit = screen.getByRole('button', { name: 'Сохранить новый пароль' })
+    await user.click(submit)
+    await waitFor(() => expect(client.auth.updateUser).toHaveBeenCalledOnce())
+    expect(submit.disabled).toBe(true)
+    finishUpdate({ data: { user: session.user }, error: null })
+    expect(await screen.findByRole('heading', { name: 'Пароль обновлён' })).toBeTruthy()
+    expect(client.auth.updateUser).toHaveBeenCalledOnce()
+  })
+
+  it('shows a recovery error and keeps the new-password form after Supabase rejects the update', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session)
+    client.auth.updateUser.mockResolvedValue({ data: { user: null }, error: Object.assign(new Error('Password is too weak'), { code: 'weak_password' }) })
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
+    await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('более надёжный пароль')
+    expect(screen.getByLabelText('Новый пароль')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Пароль обновлён' })).toBeNull()
+    expect(sessionStorage.getItem('nepopadis.auth.password-recovery.v1')).toBe('ready')
+  })
+
+  it('does not show success if Supabase returns no updated user', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session)
+    client.auth.updateUser.mockResolvedValue({ data: { user: null }, error: null })
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
+    await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Не удалось выполнить запрос/)
+    expect(screen.queryByRole('heading', { name: 'Пароль обновлён' })).toBeNull()
+  })
+
+  it('shows an expired recovery-link screen instead of the login screen', async () => {
+    const client = createMockClient()
+    setAuthUrl('/ne-popadis/?auth=recovery&error=access_denied&error_code=otp_expired')
+    renderGate(client)
+    expect(await screen.findByRole('heading', { name: 'Ссылка не действует' })).toBeTruthy()
+    expect(screen.getByText(/устарела|уже использована/)).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Войти' })).toBeNull()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+    expect(window.location.search).toBe('')
+  })
+
+  it('accepts a legacy implicit recovery callback without the new query marker', async () => {
+    const client = createMockClient(session)
+    setAuthUrl('/ne-popadis/#access_token=mock-token&type=recovery')
+    renderGate(client)
+    expect(await screen.findByLabelText('Новый пароль')).toBeTruthy()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
+  it('shows a network error when the recovery email request fails', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient()
+    client.auth.resetPasswordForEmail.mockResolvedValue({ data: null, error: new TypeError('Load failed') })
+    renderGate(client)
+    await screen.findByRole('heading', { name: 'Войти' })
+    await user.click(screen.getByRole('button', { name: 'Забыли пароль?' }))
+    await user.type(screen.getByLabelText('Email'), 'player@example.test')
+    await user.click(screen.getByRole('button', { name: 'Отправить письмо' }))
+    expect((await screen.findByRole('alert')).textContent).toMatch(/связаться с сервисом входа/)
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('does not treat an existing regular session as proof of a recovery link', async () => {
+    const client = createMockClient(session)
+    setAuthUrl('/ne-popadis/?auth=recovery')
+    renderGate(client)
+    expect(await screen.findByRole('heading', { name: 'Ссылка не действует' })).toBeTruthy()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
+  it('does not accept a recovery type marker without a callback token', async () => {
+    const client = createMockClient(session)
+    setAuthUrl('/ne-popadis/?type=recovery')
+    renderGate(client)
+    expect(await screen.findByRole('heading', { name: 'Ссылка не действует' })).toBeTruthy()
+    expect(screen.queryByLabelText('Новый пароль')).toBeNull()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
+  it('restores a pending recovery form after reloading the same tab', async () => {
+    const client = createMockClient(session)
+    sessionStorage.setItem('nepopadis.auth.password-recovery.v1', 'ready')
+    setAuthUrl('/ne-popadis/')
+    renderGate(client)
+    expect(await screen.findByLabelText('Новый пароль')).toBeTruthy()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
+  it('restores the confirmed success screen after reload until the user chooses what to do next', async () => {
+    const client = createMockClient(session)
+    sessionStorage.setItem('nepopadis.auth.password-recovery.v1', 'complete')
+    setAuthUrl('/ne-popadis/')
+    renderGate(client)
+    expect(await screen.findByRole('heading', { name: 'Пароль обновлён' })).toBeTruthy()
+    expect(screen.queryByTestId('personal-game')).toBeNull()
+  })
+
+  it('lets the user continue into the account after successful password recovery', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session, { row: rowFor() })
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
+    await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
+    await user.click(await screen.findByRole('button', { name: 'Перейти в игру' }))
+    expect(await screen.findByTestId('personal-game')).toBeTruthy()
+    expect(sessionStorage.getItem('nepopadis.auth.password-recovery.v1')).toBeNull()
+  })
+
+  it('lets the user sign in again after successful password recovery', async () => {
+    const user = userEvent.setup()
+    const client = createMockClient(session, { row: rowFor() })
+    setAuthUrl('/ne-popadis/?auth=recovery#access_token=mock-token&type=recovery')
+    renderGate(client)
+    await user.type(await screen.findByLabelText('Новый пароль'), 'New-strong-password-2026')
+    await user.type(screen.getByLabelText('Повторите пароль'), 'New-strong-password-2026')
+    await user.click(screen.getByRole('button', { name: 'Сохранить новый пароль' }))
+    await user.click(await screen.findByRole('button', { name: 'Войти заново' }))
+    expect(client.auth.signOut).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('heading', { name: 'Войти' })).toBeTruthy()
+    expect(sessionStorage.getItem('nepopadis.auth.password-recovery.v1')).toBeNull()
   })
 
   it('does not open personal game when initial server read fails', async () => {

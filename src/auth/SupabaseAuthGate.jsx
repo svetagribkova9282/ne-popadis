@@ -4,6 +4,15 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import fraudMark from '../assets/fraud-mark.svg'
 import { getSupabaseClient, supabaseConfigError } from './supabaseClient.js'
+import {
+  clearRecoveryMarker,
+  cleanRecoveryCallbackUrl,
+  createRecoveryRedirectUrl,
+  getRecoveryLinkError,
+  inspectRecoveryCallback,
+  readRecoveryMarker,
+  writeRecoveryMarker,
+} from './recovery.js'
 import { createInitialUserGameData, loadOrCreateUserGameData, reloadUserGameData, saveUserGameData } from '../storage/userGameDataRepository.js'
 
 function appRedirectUrl() {
@@ -11,18 +20,20 @@ function appRedirectUrl() {
 }
 
 function authCallbackType() {
-  const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
-  const query = new URLSearchParams(window.location.search)
-  return hash.get('type') || query.get('type') || ''
+  const callback = inspectRecoveryCallback(window.location.href)
+  if (callback.isRecoveryIntent) return 'recovery'
+  const url = new URL(window.location.href)
+  return new URLSearchParams(url.hash.replace(/^#/, '')).get('type') || url.searchParams.get('type') || ''
 }
 
 function cleanAuthCallbackUrl() {
-  const url = new URL(window.location.href)
-  for (const key of ['access_token', 'refresh_token', 'token', 'token_hash', 'type', 'error', 'error_code', 'error_description', 'code']) {
-    url.searchParams.delete(key)
-  }
-  url.hash = ''
-  window.history.replaceState({}, document.title, `${url.pathname}${url.search}`)
+  window.history.replaceState({}, document.title, cleanRecoveryCallbackUrl(window.location.href))
+}
+
+function initialRecoveryState() {
+  const callback = inspectRecoveryCallback(window.location.href)
+  if (callback.isRecoveryIntent) return callback.hasError ? 'invalid' : 'pending'
+  return readRecoveryMarker()
 }
 
 export function getFriendlyAuthError(error) {
@@ -47,6 +58,9 @@ export function getFriendlyAuthError(error) {
   }
   if (/weak_password/i.test(code) || error?.name === 'AuthWeakPasswordError') {
     return 'Выберите более надёжный пароль длиной не менее 8 символов.'
+  }
+  if (/otp_expired|invalid_grant|bad_code_verifier|code_verifier/i.test(code)) {
+    return getRecoveryLinkError(code)
   }
   if (status >= 500) {
     return 'Сервис входа временно недоступен. Попробуйте позже.'
@@ -74,7 +88,7 @@ export function SupabaseAuthGate(props) {
   const [clientReady, setClientReady] = useState(() => hasInjectedClient || Boolean(supabaseConfigError))
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(() => !hasInjectedClient && !supabaseConfigError)
-  const [recovery, setRecovery] = useState(() => authCallbackType() === 'recovery')
+  const [recoveryState, setRecoveryState] = useState(initialRecoveryState)
   const [authError, setAuthError] = useState('')
   const [authNotice, setAuthNotice] = useState('')
   const [signingOut, setSigningOut] = useState(false)
@@ -97,6 +111,16 @@ export function SupabaseAuthGate(props) {
   const latestStateRef = useRef(null)
   const authEventSeenRef = useRef(false)
   const hasSavedRef = useRef(false)
+  const recoveryStateRef = useRef(recoveryState)
+
+  function changeRecoveryState(nextState) {
+    recoveryStateRef.current = nextState
+    setRecoveryState(nextState)
+    if (nextState === 'ready' || nextState === 'complete') writeRecoveryMarker(nextState)
+    else if (nextState === null || nextState === 'invalid') clearRecoveryMarker()
+  }
+
+  const recovery = recoveryState !== null
 
   useEffect(() => {
     if (hasInjectedClient || supabaseConfigError) return undefined
@@ -127,10 +151,14 @@ export function SupabaseAuthGate(props) {
       authEventSeenRef.current = true
       setSession(nextSession)
       if (event === 'PASSWORD_RECOVERY') {
-        setRecovery(true)
+        if (nextSession?.user?.id) changeRecoveryState('ready')
+        else {
+          setAuthError(getRecoveryLinkError())
+          changeRecoveryState('invalid')
+        }
         cleanAuthCallbackUrl()
       } else if (event === 'SIGNED_OUT') {
-        setRecovery(false)
+        changeRecoveryState(null)
       } else if (event === 'SIGNED_IN') {
         if (['signup', 'email'].includes(authCallbackType())) {
           setAuthNotice('Адрес подтверждён. Аккаунт готов к использованию.')
@@ -141,26 +169,46 @@ export function SupabaseAuthGate(props) {
 
     Promise.resolve(client.auth.getSession()).then(({ data, error }) => {
       if (!active) return
-      if (error && !authEventSeenRef.current) setAuthError(getFriendlyAuthError(error))
       const restoredSession = data?.session ?? null
-      if (!authEventSeenRef.current) setSession(restoredSession)
-      if (!restoredSession && !authEventSeenRef.current) setRecovery(false)
-      const callbackType = authCallbackType()
-      if (restoredSession && callbackType === 'recovery') {
-        setRecovery(true)
-        cleanAuthCallbackUrl()
+      const callback = inspectRecoveryCallback(window.location.href)
+      const marker = readRecoveryMarker()
+      const recoveryIntent = recoveryStateRef.current !== null || callback.isRecoveryIntent || Boolean(marker)
+      if (recoveryIntent && recoveryStateRef.current !== 'ready' && recoveryStateRef.current !== 'complete') {
+        if (callback.hasError) {
+          setAuthError(getRecoveryLinkError(callback.errorCode))
+          changeRecoveryState('invalid')
+          cleanAuthCallbackUrl()
+        } else if (restoredSession && (marker || callback.hasCallbackPayload)) {
+          changeRecoveryState(marker === 'complete' ? 'complete' : 'ready')
+          cleanAuthCallbackUrl()
+        } else if (!restoredSession || callback.isRecoveryIntent) {
+          setAuthError(error ? getRecoveryLinkError(error.code ?? '') : getRecoveryLinkError())
+          changeRecoveryState('invalid')
+          cleanAuthCallbackUrl()
+        }
+      } else if (error && !authEventSeenRef.current) {
+        setAuthError(getFriendlyAuthError(error))
       }
-      if (restoredSession && ['signup', 'email'].includes(callbackType)) {
+      if (!authEventSeenRef.current) setSession(restoredSession)
+      const queryType = new URL(window.location.href).searchParams.get('type')
+      if (restoredSession && ['signup', 'email'].includes(queryType || authCallbackType()) && !recoveryIntent) {
         setAuthNotice('Адрес подтверждён. Аккаунт готов к использованию.')
         cleanAuthCallbackUrl()
       }
       setLoading(false)
     }).catch((error) => {
       if (!active) return
-      if (!authEventSeenRef.current) {
+      const callback = inspectRecoveryCallback(window.location.href)
+      const recoveryIntent = recoveryStateRef.current !== null || callback.isRecoveryIntent || Boolean(readRecoveryMarker())
+      if (recoveryIntent && recoveryStateRef.current !== 'ready' && recoveryStateRef.current !== 'complete') {
+        setAuthError(getRecoveryLinkError(error?.code ?? ''))
+        changeRecoveryState('invalid')
+        cleanAuthCallbackUrl()
+      } else if (!authEventSeenRef.current) {
         setAuthError(getFriendlyAuthError(error))
+      }
+      if (!authEventSeenRef.current) {
         setSession(null)
-        setRecovery(false)
       }
       setLoading(false)
     })
@@ -386,7 +434,7 @@ export function SupabaseAuthGate(props) {
       const { error } = await client.auth.signOut()
       if (error) throw error
       setSession(null)
-      setRecovery(false)
+      changeRecoveryState(null)
       activeUserIdRef.current = null
       userGenerationRef.current += 1
       recordRef.current = null
@@ -397,8 +445,10 @@ export function SupabaseAuthGate(props) {
       setConflict(null)
       setSyncStatus('saved')
       setAuthNotice('Вы вышли из аккаунта.')
+      return true
     } catch (error) {
       setAuthError(getFriendlyAuthError(error))
+      return false
     } finally {
       setSigningOut(false)
     }
@@ -409,6 +459,15 @@ export function SupabaseAuthGate(props) {
       <AppHeader />
       <Card className="auth-card"><p role="status" className="auth-intro">Восстанавливаем сессию…</p></Card>
     </main>
+  }
+
+  if (recoveryState === 'pending') {
+    if (client) {
+      return <main className="shell auth-shell"><AppHeader /><Card className="auth-card">
+        <h2>Проверяем ссылку</h2>
+        <p role="status" className="auth-intro">Подготавливаем безопасную форму смены пароля…</p>
+      </Card></main>
+    }
   }
 
   if (session && !recovery && (gameLoading || (gameRecord?.user_id !== session.user?.id && !needsDisplayName && !gameLoadError))) {
@@ -464,18 +523,25 @@ export function SupabaseAuthGate(props) {
     configError={configError}
     externalError={authError}
     externalNotice={authNotice}
-    recovery={recovery && Boolean(session)}
-    onRecoveryDone={(message) => { setRecovery(false); setAuthNotice(message) }}
+    recoveryState={recoveryState === 'pending' && !client ? 'invalid' : recoveryState}
+    onRecoveryDone={() => changeRecoveryState('complete')}
+    onRecoveryCancel={() => { changeRecoveryState(null); setAuthError('') }}
+    recoverySignOutPending={signingOut}
+    onRecoverySignIn={async () => {
+      const signedOut = await signOut()
+      if (signedOut) changeRecoveryState(null)
+    }}
   />
 }
 
-function SupabaseAuthScreen({ client, configError, externalError, externalNotice, recovery, onRecoveryDone }) {
+function SupabaseAuthScreen({ client, configError, externalError, externalNotice, recoveryState, recoverySignOutPending, onRecoveryDone, onRecoveryCancel, onRecoverySignIn }) {
   const [mode, setMode] = useState('login')
   const [displayName, setDisplayName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [passwordConfirmation, setPasswordConfirmation] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -492,12 +558,15 @@ function SupabaseAuthScreen({ client, configError, externalError, externalNotice
 
   async function submit(event) {
     event.preventDefault()
+    if (busyRef.current) return
     setError('')
     setNotice('')
+    busyRef.current = true
     setBusy(true)
     try {
       if (!client) return
       const cleanEmail = email.trim()
+      const recovery = recoveryState === 'ready'
       if (mode === 'register' && password !== passwordConfirmation) {
         setError('Пароли не совпадают. Проверьте оба поля.')
         return
@@ -507,9 +576,18 @@ function SupabaseAuthScreen({ client, configError, externalError, externalNotice
         return
       }
       if (recovery) {
-        const { error: updateError } = await client.auth.updateUser({ password })
+        if (password !== passwordConfirmation) {
+          setError('Пароли не совпадают. Проверьте оба поля.')
+          return
+        }
+        if (password.length < 8) {
+          setError('Новый пароль должен содержать не менее 8 символов.')
+          return
+        }
+        const { data: updatedUserData, error: updateError } = await client.auth.updateUser({ password })
         if (updateError) throw updateError
-        onRecoveryDone('Пароль обновлён. Теперь можно войти с новым паролем.')
+        if (!updatedUserData?.user?.id) throw new Error('Auth did not confirm the password update.')
+        onRecoveryDone()
         return
       }
       if (mode === 'register') {
@@ -525,13 +603,13 @@ function SupabaseAuthScreen({ client, configError, externalError, externalNotice
         setPassword('')
         setPasswordConfirmation('')
         if (data?.session) {
-          setNotice('Профиль создан. Сохранение игрового прогресса пока не подключено; старые сохранения на этом устройстве не затронуты.')
+          setNotice('Аккаунт создан.')
         } else {
           setNotice('Проверьте почту и подтвердите адрес по ссылке. После этого вернитесь сюда и войдите.')
           setMode('login')
         }
       } else if (mode === 'reset') {
-        const { error: resetError } = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo: appRedirectUrl() })
+        const { error: resetError } = await client.auth.resetPasswordForEmail(cleanEmail, { redirectTo: createRecoveryRedirectUrl(appRedirectUrl()) })
         if (resetError) throw resetError
         setPassword('')
         setNotice('Если аккаунт с таким адресом существует, письмо со ссылкой для восстановления уже отправлено.')
@@ -542,33 +620,55 @@ function SupabaseAuthScreen({ client, configError, externalError, externalNotice
     } catch (error) {
       setError(getFriendlyAuthError(error))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
+  const recovery = recoveryState === 'ready'
   const title = recovery
-    ? 'Задайте новый пароль'
+    ? 'Создать новый пароль'
     : mode === 'register' ? 'Создать профиль' : mode === 'reset' ? 'Восстановить пароль' : 'Войти'
+
+  if (recoveryState === 'invalid') {
+    return <main className="shell auth-shell"><AppHeader eyebrow="ВОССТАНОВЛЕНИЕ ДОСТУПА" /><Card className="auth-card">
+      <h2>Ссылка не действует</h2>
+      <p className="auth-intro">{externalError || configError || 'Ссылка для восстановления устарела, уже использована или не прошла проверку. Запросите новое письмо и откройте ссылку из него.'}</p>
+      <Button type="button" className="button button-primary auth-submit" onClick={onRecoveryCancel}>Вернуться ко входу</Button>
+    </Card></main>
+  }
+
+  if (recoveryState === 'complete') {
+    return <main className="shell auth-shell"><AppHeader eyebrow="ВОССТАНОВЛЕНИЕ ДОСТУПА" /><Card className="auth-card">
+      <h2>Пароль обновлён</h2>
+      <p role="status" className="auth-intro">Supabase подтвердил смену пароля. Теперь вы можете продолжить работу в аккаунте или войти заново.</p>
+      {externalError && <Alert variant="destructive" className="auth-error" role="alert">{externalError}</Alert>}
+      <Button type="button" className="button button-primary auth-submit" onClick={onRecoveryCancel}>Перейти в игру</Button>
+      <Button type="button" variant="secondary" className="button button-secondary auth-submit" onClick={onRecoverySignIn} disabled={busy || recoverySignOutPending}>{recoverySignOutPending ? 'Выходим…' : 'Войти заново'}</Button>
+    </Card></main>
+  }
 
   return <main className="shell auth-shell">
     <AppHeader eyebrow="АККАУНТ И ПРОГРЕСС" />
     <Card className="auth-card">
       <h2>{title}</h2>
-      {recovery && <p className="auth-intro">Открыв ссылку из письма, задайте новый пароль для аккаунта.</p>}
+      {recovery && <p className="auth-intro">Придумайте новый пароль и повторите его для проверки.</p>}
       {configError && <Alert variant="destructive" className="auth-error">{configError}</Alert>}
       {!configError && <form className="auth-form" onSubmit={submit}>
         {mode === 'register' && !recovery && <>
           <label htmlFor="auth-display-name">Имя профиля</label>
           <input id="auth-display-name" name="displayName" type="text" autoComplete="nickname" maxLength={80} value={displayName} onChange={(event) => setDisplayName(event.target.value)} required />
         </>}
-        <label htmlFor="auth-email">Email</label>
-        <input id="auth-email" name="email" type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} required disabled={recovery} />
+        {!recovery && <>
+          <label htmlFor="auth-email">Email</label>
+          <input id="auth-email" name="email" type="email" autoComplete="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} required />
+        </>}
         {mode !== 'reset' || recovery ? <>
           <label htmlFor="auth-password">{recovery ? 'Новый пароль' : 'Пароль'}</label>
           <input id="auth-password" name="password" type="password" autoComplete={recovery || mode === 'register' ? 'new-password' : 'current-password'} minLength={recovery || mode === 'register' ? 8 : undefined} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} required />
-          {mode === 'register' && !recovery && <>
+          {(mode === 'register' || recovery) && <>
             <label htmlFor="auth-password-confirmation">Повторите пароль</label>
-            <input id="auth-password-confirmation" name="passwordConfirmation" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} required />
+            <input id="auth-password-confirmation" name="passwordConfirmation" type="password" autoComplete="new-password" minLength={recovery || mode === 'register' ? 8 : undefined} maxLength={128} value={passwordConfirmation} onChange={(event) => setPasswordConfirmation(event.target.value)} required />
           </>}
         </> : <p className="auth-hint">Мы отправим письмо со ссылкой для восстановления доступа.</p>}
         {activeError && <Alert variant="destructive" className="auth-error">{activeError}</Alert>}
@@ -581,7 +681,7 @@ function SupabaseAuthScreen({ client, configError, externalError, externalNotice
       {!configError && !recovery && mode === 'reset' && <Button type="button" variant="link" className="auth-link-button" onClick={() => { setMode('login'); setError(''); setNotice('') }}>Вернуться ко входу</Button>}
       {!configError && !recovery && mode === 'login' && <p className="auth-mode-switch">Нет профиля? <Button type="button" variant="link" className="auth-mode-link" onClick={() => switchMode('register')}>Создать профиль</Button></p>}
       {!configError && !recovery && mode === 'register' && <p className="auth-mode-switch">Уже есть профиль? <Button type="button" variant="link" className="auth-mode-link" onClick={() => switchMode('login')}>Войти</Button></p>}
-      {client && !recovery && <p className="auth-disclaimer">После входа личная игра станет доступна, когда появится надёжное сохранение прогресса. Старые сохранения на этом устройстве останутся нетронутыми.</p>}
+      {recovery && <p className="auth-hint">Минимальная длина — 8 символов. Смена завершится только после подтверждения от сервиса.</p>}
     </Card>
   </main>
 }
