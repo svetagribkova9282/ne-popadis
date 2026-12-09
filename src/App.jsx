@@ -639,7 +639,7 @@ function HomeScreen({ state, stats, unavailableCategories, profile, learnedScena
       <WeaknessCards stats={stats} emptyMessage={null} />
     </section>
     <FraudStatisticsCard />
-    <p className="local-note">Результаты сохраняются в этом браузере.</p>
+    <p className="local-note">Прогресс сохраняется автоматически и доступен на других устройствах.</p>
   </main>
 }
 

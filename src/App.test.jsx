@@ -129,6 +129,13 @@ describe('игровой интерфейс и восстановление ра
     expect(localStorage.getItem(profileStateKey(profile.id))).toBe(before)
   })
 
+  it('сообщает авторизованному игроку о доступности прогресса на других устройствах', async () => {
+    render(<App />)
+    await enterLocalMode()
+
+    expect(screen.getByText('Прогресс сохраняется автоматически и доступен на других устройствах.')).toBeTruthy()
+  })
+
   it('фиксирует проверку и не позволяет повторно изменить ответ или начислить очки', async () => {
     const user = userEvent.setup()
     const { scenario } = await startScenario(user)
