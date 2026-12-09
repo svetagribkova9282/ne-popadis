@@ -2,6 +2,22 @@
   "schemaVersion": 1,
   "candidates": [
     {
+      "id": "12c83bc902080cf4bc6a99e84a8d4ab00cb46ac7cb84cd8b68197fa98bf9b348",
+      "source": "МВД Медиа",
+      "title": "Полицейские поймали посыльную аферистов, похитивших более 9 млн рублей у жительницы Королёва",
+      "publishedAt": "2026-12-09T00:00:00.000Z",
+      "url": "https://mvdmedia.ru/news/operativnye-novosti/politseyskie-poymali-posylnuyu-aferistov-pokhitivshikh-bolee-9-mln-rubley-u-zhitelnitsy-korolyeva/",
+      "summary": "На протяжении нескольких недель 45-летняя злоумышленница забирала денежные средства у граждан в разных регионах России и переводила их в криптовалюту. За каждый заказ она получала вознаграждение.",
+      "categoryHint": null,
+      "relevanceReasons": [
+        "Публикация прошла эвристическую тематическую фильтрацию источника; требуется ручная проверка."
+      ],
+      "matchedScenarioIds": [],
+      "similarScenarios": [],
+      "matchedSignals": [],
+      "status": "needs_review"
+    },
+    {
       "id": "a06a9d5610a09e327876594fd312ff196a14b1f81482fa0cba48698634116649",
       "source": "МВД Медиа",
       "title": "Российские киберполицейские раскрыли новую схему мошенничества с имитацией взлома «Госуслуг»",
